@@ -61,11 +61,8 @@
   background-color: #dedede;
 }
 .frame img {
-  left: -4% !important;
-  width: 108% !important;
-  max-width: none;
-  object-fit: cover;
-  object-position: top center;
+  object-fit: contain;
+  object-position: center;
   pointer-events: none;
   transition: filter 0.5s cubic-bezier(0.65, 0.05, 0, 1);
 }

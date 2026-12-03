@@ -59,8 +59,7 @@ export default function ContactProvider({ children }: { children: React.ReactNod
   }, []);
   const closeLatest = useCallback(() => setLatestOpen(false), []);
 
-  // Any navigation closes open panels (e.g. "Read the case study"), but not on first load,
-  // so /contact can open its panel on mount.
+  // Any navigation closes open panels, but not on first load, so /contact can open on mount.
   const pathname = usePathname();
   const lastPath = useRef(pathname);
   useEffect(() => {

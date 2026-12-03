@@ -1,19 +1,14 @@
 "use client";
 
 import Image from "next/image";
-import Link from "next/link";
 import { useEffect, useRef } from "react";
 import { projects } from "@/app/data";
 import sheet from "@/components/Contact/contact.module.css";
-import rows from "@/components/About/about.module.css";
 import styles from "./latest.module.css";
-
-const host = (url: string) => new URL(url).hostname.replace(/^www\./, "");
 
 /** "Latest project" panel: same slide-up sheet as contact and about, showing the newest project. */
 export default function LatestSheet({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
   const project = projects[0];
-  const [cover, ...rest] = project.images;
   const ref = useRef<HTMLElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const lastFocus = useRef<HTMLElement | null>(null);
@@ -79,49 +74,14 @@ export default function LatestSheet({ isOpen, onClose }: { isOpen: boolean; onCl
           <div className={sheet.intro}>
             <h2 id="latest-title">{project.title.toLowerCase()}</h2>
             <div className={sheet.aside}>
-              <p>{project.summary}</p>
-              <p>
-                {project.category}, {project.year}
-              </p>
+              <p>{project.year}</p>
             </div>
           </div>
 
           <div className={styles.cover}>
             <div className={styles.shot}>
-              <Image src={cover.src} alt={cover.alt} fill sizes="(max-width: 980px) 100vw, 900px" />
+              <Image src={project.image.src} alt={project.image.alt} fill sizes="(max-width: 980px) 100vw, 900px" quality={100} />
             </div>
-          </div>
-
-          {rest.length > 0 && (
-            <div className={styles.strip}>
-              {rest.map((img) => (
-                <div key={img.src} className={styles.shot}>
-                  <Image src={img.src} alt={img.alt} fill sizes="(max-width: 980px) 50vw, 450px" />
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className={`${rows.rows} ${styles.rows}`}>
-            {project.details.map(([label, value]) => (
-              <section key={label} className={rows.row}>
-                <h3>{label}</h3>
-                <p>{value}</p>
-              </section>
-            ))}
-          </div>
-
-          <div className={styles.end}>
-            {project.preview ? (
-              <a className={styles.live} href={project.preview} target="_blank" rel="noopener noreferrer">
-                Visit {host(project.preview)}
-              </a>
-            ) : (
-              <span />
-            )}
-            <Link href={`/work/${project.slug}`} className={sheet.send}>
-              Read the case study
-            </Link>
           </div>
         </div>
       </section>
