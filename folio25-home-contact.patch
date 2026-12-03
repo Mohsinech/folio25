@@ -1,0 +1,4703 @@
+From 1957a6371f462e89af644114f8880a0e83888e34 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 28 Oct 2026 18:28:56 +0000
+Subject: [PATCH] New home gallery, contact popup, header and case pages for
+ every project
+
+- Home: draggable, endless horizontal strip of project images with a short intro
+- Contact: /contact page replaced by a sheet that slides up over the page
+  (Project, Hiring and Email tabs); /contact still works and opens the sheet
+- Header: one responsive header with availability, Rabat time, Socials and
+  Menu dropdowns, Let's talk as the primary action; hides on scroll down
+- Case studies: shared CaseStudy component (original /latest layout) for
+  /work/[slug]; /latest renders the newest project
+- Existing page transitions, preloader and smooth scroll are unchanged
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KVZR1k4uevwm5R9N9aPzTs
+---
+ app/actions.ts                                |  59 ++-
+ app/contact/contact.module.css                | 424 ------------------
+ app/contact/layout.tsx                        |   5 +-
+ app/contact/page.tsx                          | 354 +--------------
+ app/data.ts                                   | 127 ++++--
+ app/latest/page.tsx                           | 199 +-------
+ app/layout.tsx                                |  23 +-
+ app/page.module.css                           |  88 ----
+ app/page.tsx                                  |  90 +---
+ app/sitemap.ts                                |  16 +-
+ app/work/[slug]/page.tsx                      |  36 ++
+ components/ArchiveMobile/Archive.tsx          |  42 --
+ components/ArchiveMobile/archive.module.css   |  49 --
+ components/CaseStudy/CaseStudy.tsx            | 130 ++++++
+ .../CaseStudy/case.module.css                 |  66 +++
+ components/Contact/ContactProvider.tsx        |  36 ++
+ components/Contact/ContactSheet.tsx           | 377 ++++++++++++++++
+ components/Contact/OpenContact.tsx            |  13 +
+ components/Contact/contact.module.css         | 346 ++++++++++++++
+ components/Home/HomeGallery.tsx               | 178 ++++++++
+ components/Home/home.module.css               | 133 ++++++
+ components/Project/Project.tsx                | 134 ------
+ components/Project/project.module.css         | 155 -------
+ components/index.ts                           |   4 -
+ components/layouts/Header/Header.tsx          | 305 +++++++------
+ components/layouts/Header/LocalTime.tsx       |  24 +
+ components/layouts/Header/header.module.css   | 224 +++++++--
+ components/screen/Header/MobileHeader.tsx     | 177 --------
+ components/screen/Header/header.module.css    | 110 -----
+ components/screen/Project/ProjectMobile.tsx   | 135 ------
+ components/screen/Project/mobile.module.css   | 184 --------
+ 31 files changed, 1882 insertions(+), 2361 deletions(-)
+ delete mode 100644 app/contact/contact.module.css
+ delete mode 100644 app/page.module.css
+ create mode 100644 app/work/[slug]/page.tsx
+ delete mode 100644 components/ArchiveMobile/Archive.tsx
+ delete mode 100644 components/ArchiveMobile/archive.module.css
+ create mode 100644 components/CaseStudy/CaseStudy.tsx
+ rename app/latest/latest.module.css => components/CaseStudy/case.module.css (76%)
+ create mode 100644 components/Contact/ContactProvider.tsx
+ create mode 100644 components/Contact/ContactSheet.tsx
+ create mode 100644 components/Contact/OpenContact.tsx
+ create mode 100644 components/Contact/contact.module.css
+ create mode 100644 components/Home/HomeGallery.tsx
+ create mode 100644 components/Home/home.module.css
+ delete mode 100644 components/Project/Project.tsx
+ delete mode 100644 components/Project/project.module.css
+ create mode 100644 components/layouts/Header/LocalTime.tsx
+ delete mode 100644 components/screen/Header/MobileHeader.tsx
+ delete mode 100644 components/screen/Header/header.module.css
+ delete mode 100644 components/screen/Project/ProjectMobile.tsx
+ delete mode 100644 components/screen/Project/mobile.module.css
+
+diff --git a/app/actions.ts b/app/actions.ts
+index 84abdc5..5257b20 100644
+--- a/app/actions.ts
++++ b/app/actions.ts
+@@ -2,15 +2,13 @@
+ 
+ import { Resend } from "resend";
+ 
+-const resend = new Resend(process.env.RESEND_API_KEY);
+-
+-type ContactFormData = {
++export type ContactPayload = {
++  kind: "project" | "hiring";
+   name: string;
+   email: string;
+-  org: string;
+-  service: string;
+-  budget: string;
+-  message: string;
++  answers: { label: string; value: string }[];
++  /** Honeypot: real visitors never see or fill this field. */
++  website?: string;
+ };
+ 
+ const escapeHtml = (value: string) =>
+@@ -21,29 +19,46 @@ const escapeHtml = (value: string) =>
+     .replaceAll('"', "&quot;")
+     .replaceAll("'", "&#039;");
+ 
+-export async function sendEmail(formData: ContactFormData) {
+-  const { name, email, org, service, budget, message } = formData;
++const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
++
++export async function sendEmail(payload: ContactPayload) {
++  // Bots fill the honeypot; report success so they move on.
++  if (payload.website) return { success: true };
++
++  const name = payload.name?.trim().slice(0, 200) ?? "";
++  const email = payload.email?.trim().slice(0, 200) ?? "";
++  if (!name || !EMAIL_RE.test(email)) return { success: false };
++
++  const answers = (Array.isArray(payload.answers) ? payload.answers : [])
++    .slice(0, 20)
++    .map((a) => ({
++      label: String(a.label ?? "").slice(0, 60),
++      value: String(a.value ?? "").slice(0, 4000),
++    }))
++    .filter((a) => a.label && a.value);
++
++  const kind = payload.kind === "hiring" ? "Hiring inquiry" : "Project inquiry";
+ 
+   try {
+-    const data = await resend.emails.send({
++    const resend = new Resend(process.env.RESEND_API_KEY);
++    const { error } = await resend.emails.send({
+       from: "Portfolio Contact <contact@mohssinechedgane.com>",
+       to: ["chedganemouhssine@gmail.com"],
+-      subject: `New Inquiry from ${name}`,
++      subject: `${kind} from ${name}`,
+       replyTo: email,
+       html: `
+-        <h2>New Inquiry from ${escapeHtml(name)}</h2>
++        <h2>${kind} from ${escapeHtml(name)}</h2>
+         <p><strong>Email:</strong> ${escapeHtml(email)}</p>
+-        <p><strong>Organization:</strong> ${escapeHtml(org)}</p>
+-        <p><strong>Service:</strong> ${escapeHtml(service)}</p>
+-        <p><strong>Budget:</strong> ${escapeHtml(budget)}</p>
+-        <hr />
+-        <h3>Message:</h3>
+-        <p>${escapeHtml(message).replaceAll("\n", "<br />")}</p>
++        ${answers
++          .map(
++            (a) =>
++              `<p><strong>${escapeHtml(a.label)}:</strong><br />${escapeHtml(a.value).replaceAll("\n", "<br />")}</p>`,
++          )
++          .join("")}
+       `,
+     });
+-
+-    return { success: true, data };
+-  } catch (error) {
+-    return { success: false, error };
++    return { success: !error };
++  } catch {
++    return { success: false };
+   }
+ }
+diff --git a/app/contact/contact.module.css b/app/contact/contact.module.css
+deleted file mode 100644
+index bbfaae7..0000000
+--- a/app/contact/contact.module.css
++++ /dev/null
+@@ -1,424 +0,0 @@
+-.main {
+-  width: 100%;
+-  height: 100%;
+-}
+-
+-.section {
+-  width: 100%;
+-  height: 100dvh;
+-  display: flex;
+-  flex-direction: column;
+-  justify-content: center;
+-  align-items: center;
+-}
+-
+-.centerContent {
+-  display: flex;
+-  justify-content: center;
+-  align-items: center;
+-  height: 100%;
+-  width: 100%;
+-  padding: 4rem;
+-  gap: 8rem;
+-}
+-
+-.content {
+-  display: flex;
+-  flex-direction: column;
+-  text-align: start;
+-  white-space: nowrap;
+-}
+-
+-.content h1 {
+-  font-size: 1.5rem;
+-  font-family: "mori", sans-serif;
+-  color: #171717;
+-  line-height: 1.1;
+-  letter-spacing: -0.025rem;
+-}
+-
+-/* formWrapper:
+-   overflow: hidden is strictly required so the width animation chops off the content cleanly.
+-*/
+-.formWrapper {
+-  overflow: hidden;
+-  display: flex;
+-  justify-content: flex-start;
+-}
+-
+-/* form:
+-   Fixed width is mandatory here. If you use %, the form will squish.
+-*/
+-.form {
+-  display: flex;
+-  flex-direction: column;
+-  gap: 1rem;
+-  width: fit-content;
+-  background: transparent;
+-}
+-
+-.formText {
+-  font-family: "mori", sans-serif;
+-  font-size: 1.5rem;
+-  line-height: 1.4;
+-  color: #171717;
+-  letter-spacing: -0.025rem;
+-  width: 90%;
+-}
+-
+-.formText input,
+-.formText select {
+-  width: auto;
+-  padding: 0.2rem 0.6rem;
+-  font-size: 1.5rem;
+-  color: #686868;
+-  font-family: "mon", sans-serif;
+-  border: none;
+-  background: transparent;
+-  outline: none;
+-
+-  field-sizing: content;
+-  min-width: 3ch; /* Prevents it from disappearing if empty */
+-}
+-
+-.formText input:nth-child(1),
+-.formText input:nth-child(3),
+-.formText input:nth-child(5) {
+-  padding-left: 0.5rem;
+-}
+-
+-.formText input:focus {
+-  outline: none;
+-  border-color: #000;
+-}
+-
+-.formText input::placeholder {
+-  transition:
+-    transform 0.5s cubic-bezier(0.65, 0.05, 0, 1),
+-    opacity 0.5s cubic-bezier(0.65, 0.05, 0, 1);
+-}
+-
+-.formText input:focus::placeholder {
+-  transform: translateX(20px);
+-  opacity: 0;
+-}
+-
+-.formText select option {
+-  background: rgb(34, 34, 34);
+-  color: #686868;
+-  padding: 0.5rem;
+-}
+-
+-.formText textarea {
+-  width: 80%; /* Make it take the full width available */
+-  display: block; /* Force it to its own line */
+-  margin-top: 1rem; /* Add space above it */
+-  background: transparent;
+-  border: none;
+-  border-bottom: 1px solid rgba(255, 255, 255, 0.2); /* Subtle underline */
+-  color: #686868;
+-  font-family: "mon", sans-serif;
+-  font-size: 1.5rem;
+-  resize: none; /* Hide the ugly resize handle */
+-  outline: none;
+-  padding: 0.5rem 0;
+-
+-  /* Modern CSS to make it grow with text (if you want it to start small) */
+-  field-sizing: content;
+-  min-height: 1.5em;
+-}
+-
+-.formText textarea:focus {
+-  border-bottom-color: #fff; /* Highlight line on focus */
+-}
+-
+-.formText textarea::placeholder {
+-  transition:
+-    transform 0.5s cubic-bezier(0.65, 0.05, 0, 1),
+-    opacity 0.5s cubic-bezier(0.65, 0.05, 0, 1);
+-}
+-
+-.formText textarea:focus::placeholder {
+-  transform: translateX(20px);
+-  opacity: 0;
+-}
+-
+-.formText .submitButton {
+-  margin-top: 1.5rem;
+-  padding: 0.7rem 1.5rem;
+-  font-size: 1.2rem;
+-  font-family: "mon", sans-serif;
+-  color: #f1f1f1;
+-  background: #171717;
+-  border: none;
+-  cursor: pointer;
+-  transition: background 0.3s;
+-}
+-
+-/* Footer Styles */
+-.footerContent {
+-  width: 100%;
+-  padding: 1rem;
+-  display: flex;
+-  justify-content: space-between;
+-  align-items: flex-end;
+-  font-family: "mon", sans-serif;
+-  font-size: 0.85rem;
+-  position: absolute;
+-  bottom: 0;
+-  left: 0;
+-}
+-
+-.socials ul {
+-  display: flex;
+-  align-items: center;
+-  list-style: none;
+-  padding: 0;
+-  margin: 0;
+-}
+-
+-.socials a {
+-  text-decoration: none;
+-  color: inherit;
+-  transition: color 0.3s;
+-  color: #171717;
+-  font-family: "mon", sans-serif;
+-  font-size: 1.5rem;
+-  letter-spacing: -0.025rem;
+-}
+-
+-.footerContent p {
+-  color: #6a6a6a;
+-  font-family: "mori", sans-serif;
+-  letter-spacing: -0.025rem;
+-  font-size: 0.8rem;
+-}
+-
+-.fillForm {
+-  margin-top: 0.8rem;
+-  font-family: "mon", sans-serif;
+-  letter-spacing: -0.025rem;
+-  font-size: 0.9rem;
+-  color: #686868;
+-  position: relative;
+-  width: fit-content;
+-  cursor: pointer;
+-}
+-
+-.fillForm::after {
+-  position: absolute;
+-  content: "";
+-  width: 100%;
+-  height: 1px;
+-  bottom: -2px;
+-  left: 0;
+-  background-color: #686868;
+-  transform: scaleX(1);
+-  transform-origin: right;
+-  transition: transform 1s cubic-bezier(0.65, 0.05, 0, 1);
+-}
+-
+-.fillForm:hover::after {
+-  transform: scaleX(0);
+-  transform-origin: bottom left;
+-}
+-
+-/*  */
+-@media (max-width: 1024px) {
+-  .centerContent {
+-    flex-direction: column;
+-    align-items: flex-start;
+-    padding: 2rem;
+-    gap: 4rem;
+-  }
+-
+-  .content h1 {
+-    font-size: 1.7rem;
+-  }
+-
+-  .fillForm {
+-    font-size: 1.2rem;
+-  }
+-
+-  .form {
+-    width: 90%;
+-  }
+-
+-  .formText {
+-    font-size: 1.8rem;
+-  }
+-
+-  .formText input,
+-  .formText select,
+-  .formText textarea {
+-    font-size: 1.8rem;
+-  }
+-
+-  .formText .submitButton {
+-    margin-top: 2rem;
+-    font-size: 1.5rem;
+-  }
+-}
+-
+-@media (max-width: 820px) {
+-  .centerContent {
+-    padding: 1rem;
+-    gap: 5rem;
+-  }
+-
+-  .content h1 {
+-    font-size: 1.5rem;
+-  }
+-
+-  .fillForm {
+-    font-size: 1rem;
+-  }
+-
+-  .form {
+-    width: 100%;
+-  }
+-
+-  .formText {
+-    font-size: 1.6rem;
+-  }
+-
+-  .formText input,
+-  .formText select,
+-  .formText textarea {
+-    font-size: 1.6rem;
+-  }
+-
+-  .formText .submitButton {
+-    margin-top: 2rem;
+-    font-size: 1.2rem;
+-    width: fit-content;
+-    align-self: flex-start;
+-  }
+-
+-  .socials a {
+-    font-size: 1.2rem;
+-  }
+-}
+-
+-@media (max-width: 768px) {
+-  .centerContent {
+-    padding: 1rem;
+-    gap: 5rem;
+-  }
+-
+-  .content h1 {
+-    font-size: 1.4rem;
+-  }
+-
+-  .fillForm {
+-    font-size: 1rem;
+-  }
+-
+-  .form {
+-    width: 90%;
+-  }
+-
+-  .formText {
+-    font-size: 1.6rem;
+-  }
+-
+-  .formText input,
+-  .formText select,
+-  .formText textarea {
+-    font-size: 1.6rem;
+-    line-height: 1;
+-  }
+-
+-  .formText .submitButton {
+-    margin-top: 2rem;
+-    font-size: 1.2rem;
+-    width: fit-content;
+-    align-self: flex-start;
+-  }
+-
+-  .socials a {
+-    font-size: 1.2rem;
+-  }
+-}
+-
+-@media (max-width: 600px) {
+-  .centerContent {
+-    padding: 0 15px;
+-    gap: 3rem;
+-  }
+-
+-  .content h1 {
+-    font-size: 1.2rem;
+-  }
+-
+-  .fillForm {
+-    font-size: 0.9rem;
+-  }
+-
+-  .form {
+-    width: 100%;
+-  }
+-
+-  .formText {
+-    font-size: 1.3rem;
+-  }
+-
+-  .formText input,
+-  .formText select,
+-  .formText textarea {
+-    font-size: 1.3rem;
+-    line-height: 1.2;
+-  }
+-
+-  .formText .submitButton {
+-    margin-top: 2rem;
+-    font-size: 1rem;
+-    width: fit-content;
+-    align-self: flex-start;
+-  }
+-
+-  .socials ul {
+-    display: none;
+-  }
+-
+-  .socials a {
+-    font-size: 1rem;
+-  }
+-}
+-
+-@media (max-width: 400px) {
+-  .centerContent {
+-    padding: 0 15px;
+-    gap: 2rem;
+-  }
+-
+-  .content h1 {
+-    font-size: 1.1rem;
+-  }
+-
+-  .fillForm {
+-    font-size: 0.8rem;
+-  }
+-
+-  .form {
+-    width: 90%;
+-  }
+-
+-  .formText {
+-    font-size: 1.1rem;
+-  }
+-
+-  .formText input,
+-  .formText select,
+-  .formText textarea {
+-    font-size: 1.1rem;
+-    line-height: 1.2;
+-  }
+-
+-  .formText .submitButton {
+-    margin-top: 2rem;
+-    font-size: 1rem;
+-    width: fit-content;
+-    align-self: flex-start;
+-  }
+-}
+diff --git a/app/contact/layout.tsx b/app/contact/layout.tsx
+index 7e48e28..580619e 100644
+--- a/app/contact/layout.tsx
++++ b/app/contact/layout.tsx
+@@ -1,7 +1,10 @@
+ import { Metadata } from "next";
+ 
+ export const metadata: Metadata = {
+-  title: "Contact • Mohssine Chedgane",
++  title: "Contact",
++  description:
++    "Start a project with Mohssine Chedgane, freelance designer and developer in Morocco, or get in touch about a role.",
++  alternates: { canonical: "/contact" },
+ };
+ 
+ export default function ContactLayout({
+diff --git a/app/contact/page.tsx b/app/contact/page.tsx
+index a30e5f0..e9b177b 100644
+--- a/app/contact/page.tsx
++++ b/app/contact/page.tsx
+@@ -1,347 +1,13 @@
+-"use client";
+-
+-import React, { useState, useMemo } from "react";
+-import styles from "./contact.module.css";
+-import { motion, AnimatePresence } from "framer-motion";
+-import Link from "next/link";
+-import { sendEmail } from "@/app/actions";
+-
+-const Contact = () => {
+-  // 1. STATE
+-  const [formData, setFormData] = useState({
+-    name: "",
+-    email: "",
+-    org: "",
+-    service: "Get in touch",
+-    budget: "",
+-    message: "",
+-  });
+-
+-  // Track status: 'idle', 'error' (fields missing), or 'success' (sent)
+-  const [status, setStatus] = useState<"idle" | "error" | "success">("idle");
+-  const [skipEntrance] = useState(() => {
+-    try {
+-      return !!sessionStorage.getItem("vt-active");
+-    } catch {
+-      return false;
+-    }
+-  });
+-  // derive validity from formData to avoid setting state inside effects
+-  const isValid = useMemo(() => {
+-    const { name, email, org, service, budget, message } = formData;
+-    return (
+-      name.trim() !== "" &&
+-      email.trim() !== "" &&
+-      org.trim() !== "" &&
+-      service.trim() !== "" &&
+-      budget.trim() !== "" &&
+-      message.trim() !== ""
+-    );
+-  }, [formData]);
+-
+-  const handleChange = (
+-    e: React.ChangeEvent<
+-      HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+-    >,
+-  ) => {
+-    const newData = { ...formData, [e.target.name]: e.target.value };
+-    setFormData(newData);
+-    // clear error when form becomes valid while user types
+-    const { name, email, org, service, budget, message } = newData;
+-    const nowValid =
+-      name.trim() !== "" &&
+-      email.trim() !== "" &&
+-      org.trim() !== "" &&
+-      service.trim() !== "" &&
+-      budget.trim() !== "" &&
+-      message.trim() !== "";
+-    if (nowValid && status === "error") setStatus("idle");
+-  };
+-
+-  // 3. LOGIC: Submit Handler
+-  const handleSubmit = async (e: React.FormEvent) => {
+-    e.preventDefault();
+-
+-    if (!isValid) {
+-      setStatus("error");
+-      return;
+-    }
+-
+-    // 2. Call the Server Action
+-    const result = await sendEmail(formData);
+-
+-    if (result.success) {
+-      setStatus("success");
+-      // Optional: Reset form
+-      setFormData({
+-        name: "",
+-        email: "",
+-        org: "",
+-        service: "Get in touch",
+-        budget: "",
+-        message: "",
+-      });
+-    } else {
+-      alert("Something went wrong. Please try again.");
+-    }
+-  };
+-  // Animation variants
+-  const revealVars = {
+-    initial: { y: "120%", opacity: 0, skewY: 5 },
+-    animate: (i: number) => ({
+-      y: "0%",
+-      opacity: 1,
+-      skewY: 0,
+-      transition: {
+-        duration: 2,
+-        delay: i * 0.05,
+-      },
+-    }),
+-  };
+-
+-  const phone = "+212 713 086047";
+-  const emailAddr = "chedganemouhssine@gmail.com";
+-  const call = "Schedule Free 45min Call .";
++import Home from "../page";
++import OpenContact from "@/components/Contact/OpenContact";
+ 
++// /contact is the home page with the contact sheet already open,
++// so old links and shared URLs still land on the form.
++export default function ContactPage() {
+   return (
+-    <main className={styles.main}>
+-      <section className={styles.section}>
+-        <motion.div
+-          variants={revealVars}
+-          initial={skipEntrance ? false : "initial"}
+-          animate={skipEntrance ? undefined : "animate"}
+-          className={styles.centerContent}
+-        >
+-          <motion.div className={styles.content}>
+-            <motion.div
+-              className="overflow-hidden"
+-              transition={{ duration: 0.8 }}
+-            >
+-              <Link
+-                target="_blank"
+-                rel="noopener noreferrer"
+-                href={`tel:${phone}`}
+-              >
+-                <h1>
+-                  {phone.split("").map((char, index) => (
+-                    <span
+-                      key={index}
+-                      style={{ display: "inline-block", overflow: "hidden" }}
+-                    >
+-                      <motion.span style={{ display: "inline-block" }}>
+-                        {char === " " ? "\u00A0" : char}
+-                      </motion.span>
+-                    </span>
+-                  ))}
+-                </h1>
+-              </Link>
+-            </motion.div>
+-
+-            <motion.div className="overflow-hidden">
+-              <Link
+-                target="_blank"
+-                rel="noopener noreferrer"
+-                href={`mailto:${emailAddr}`}
+-              >
+-                <h1>
+-                  {emailAddr.split("").map((char, index) => (
+-                    <span
+-                      key={index}
+-                      style={{ display: "inline-block", overflow: "hidden" }}
+-                    >
+-                      <motion.span style={{ display: "inline-block" }}>
+-                        {char === " " ? "\u00A0" : char}
+-                      </motion.span>
+-                    </span>
+-                  ))}
+-                </h1>
+-              </Link>
+-            </motion.div>
+-
+-            <motion.div className="overflow-hidden">
+-              <Link
+-                href="https://cal.com/muhsench/45minconsultation?duration=45&overlayCalendar=true"
+-                target="_blank"
+-                rel="noopener noreferrer"
+-              >
+-                <h1>
+-                  {call.split("").map((char, index) => (
+-                    <span
+-                      key={index}
+-                      style={{ display: "inline-block", overflow: "hidden" }}
+-                    >
+-                      <motion.span style={{ display: "inline-block" }}>
+-                        {char === " " ? "\u00A0" : char}
+-                      </motion.span>
+-                    </span>
+-                  ))}
+-                </h1>
+-              </Link>
+-            </motion.div>
+-            <motion.p className={styles.fillForm}>
+-              Or fill the quick form.
+-            </motion.p>
+-          </motion.div>
+-
+-          <motion.div
+-            initial={skipEntrance ? false : { opacity: 0 }}
+-            animate={skipEntrance ? undefined : { opacity: 1 }}
+-            transition={{ duration: 2, delay: 1 }}
+-            className={styles.formWrapper}
+-          >
+-            <motion.form className={styles.form} onSubmit={handleSubmit}>
+-              <h1 className={styles.formText}>
+-                Hi there, my name is{" "}
+-                <input
+-                  type="text"
+-                  name="name"
+-                  placeholder="john doe"
+-                  value={formData.name}
+-                  onChange={handleChange}
+-                />
+-                , my email
+-                <input
+-                  type="text"
+-                  name="email"
+-                  placeholder="john.doe@example.com"
+-                  value={formData.email}
+-                  onChange={handleChange}
+-                />
+-                , my project is{" "}
+-                <input
+-                  type="text"
+-                  name="org"
+-                  placeholder="John Doe Inc."
+-                  value={formData.org}
+-                  onChange={handleChange}
+-                />
+-                , and I would like to{" "}
+-                <select
+-                  name="service"
+-                  value={formData.service}
+-                  onChange={handleChange}
+-                >
+-                  <option value="Get in touch">Get in touch</option>
+-                  <option value="Hire you">Hire you</option>
+-                  <option value="Work together">Work together</option>
+-                  <option value="Other">Other</option>
+-                </select>{" "}
+-                .
+-                <br /> My budget is{" "}
+-                <input
+-                  type="text"
+-                  name="budget"
+-                  placeholder="1500$"
+-                  value={formData.budget}
+-                  onChange={handleChange}
+-                />
+-                . My idea/project is about
+-                <textarea
+-                  name="message"
+-                  placeholder="Your Message"
+-                  value={formData.message}
+-                  onChange={handleChange}
+-                ></textarea>
+-                {/* SUBMIT AREA */}
+-                <div className={styles.submitArea}>
+-                  <input
+-                    type="submit" // Changed to type="submit" for proper form handling
+-                    value={
+-                      status === "success"
+-                        ? "Message Sent!"
+-                        : isValid
+-                          ? "That's it, submit"
+-                          : "That's it, send"
+-                    }
+-                    className={styles.submitButton}
+-                    style={{
+-                      color: isValid ? "#ffffff" : "#444444",
+-                      cursor: isValid ? "pointer" : "default",
+-                    }}
+-                  />
+-
+-                  {/* ERROR / SUCCESS MESSAGE BELOW BUTTON */}
+-                  <AnimatePresence mode="wait">
+-                    {status === "error" && (
+-                      <motion.p
+-                        style={{
+-                          marginTop: "2rem",
+-                        }}
+-                        initial={skipEntrance ? false : { opacity: 0, y: -10 }}
+-                        animate={
+-                          skipEntrance ? undefined : { opacity: 1, y: 0 }
+-                        }
+-                        exit={{ opacity: 0 }}
+-                        className={styles.errorMessage}
+-                      >
+-                        * Please fill in all the blanks first.
+-                      </motion.p>
+-                    )}
+-                    {status === "success" && (
+-                      <motion.p
+-                        style={{
+-                          marginTop: "2rem",
+-                        }}
+-                        initial={skipEntrance ? false : { opacity: 0, y: -10 }}
+-                        animate={
+-                          skipEntrance ? undefined : { opacity: 1, y: 0 }
+-                        }
+-                        className={styles.successMessage}
+-                      >
+-                        Thanks! I&apos;ll get back to you shortly.
+-                      </motion.p>
+-                    )}
+-                  </AnimatePresence>
+-                </div>
+-              </h1>
+-            </motion.form>
+-          </motion.div>
+-        </motion.div>
+-
+-        {/* Footer Content */}
+-        <motion.div
+-          initial={skipEntrance ? false : { opacity: 0 }}
+-          animate={skipEntrance ? undefined : { opacity: 1 }}
+-          transition={{ duration: 2 }}
+-          className={styles.footerContent}
+-        >
+-          <p>All rights reserved &copy; 2026</p>
+-          <div className={styles.socials}>
+-            <ul>
+-              <li>
+-                <Link
+-                  target="_blank"
+-                  rel="noopener noreferrer"
+-                  href="https://www.linkedin.com/in/mohssine-chedgane/"
+-                >
+-                  LinkedIn
+-                </Link>
+-              </li>
+-              <li>
+-                <Link
+-                  target="_blank"
+-                  rel="noopener noreferrer"
+-                  href="https://x.com/muhsench"
+-                >
+-                  /Twitter(x)
+-                </Link>
+-              </li>
+-              <li>
+-                <Link
+-                  target="_blank"
+-                  rel="noopener noreferrer"
+-                  href="https://www.instagram.com/milcodestudio/"
+-                >
+-                  /Instagram
+-                </Link>
+-              </li>
+-            </ul>
+-          </div>
+-          <p>Site by Mohssine Chedgane</p>
+-        </motion.div>
+-      </section>
+-    </main>
++    <>
++      <Home />
++      <OpenContact />
++    </>
+   );
+-};
+-
+-export default Contact;
++}
+diff --git a/app/data.ts b/app/data.ts
+index 5d35956..c829368 100644
+--- a/app/data.ts
++++ b/app/data.ts
+@@ -1,62 +1,135 @@
+-interface projectInfo {
+-  id: number;
++export interface ProjectInfo {
++  slug: string;
+   title: string;
+   category: string;
+   client: string;
+   location: string;
+   year: string;
++  /** Short summary shown beside the title on the case page. */
++  summary: string;
++  /** Longer paragraph for the case page statement. */
+   description: string;
+-  preview: string;
+-  images: string[];
++  preview: string | null;
++  images: { src: string; alt: string }[];
++  details: [label: string, value: string][];
++  notes: [label: string, text: string][];
+ }
+ 
+-export const projectData: projectInfo[] = [
++export const projects: ProjectInfo[] = [
+   {
+-    id: 3,
+-    title: "03 Bentofolio",
+-    category: "Design & Developement",
++    slug: "bentofolio",
++    title: "Bentofolio",
++    category: "Design & development",
+     client: "Bentofolio",
+     location: "Global",
+     year: "2026",
++    summary:
++      "A restrained portfolio builder shaped around bento sections, quiet motion, and clean product screens for creatives who want their work to feel curated without feeling over-designed.",
+     description:
+-      "Bentofolio is a next-generation portfolio builder designed for modern creatives. Combining elegant bento-grid layouts with powerful customization, it enables developers, designers, influencers, and founders to create memorable portfolio websites that showcase their work with personality and clarity.",
++      "Bentofolio was built to make a personal site feel like a product: structured enough to ship fast, flexible enough to make each portfolio distinct, and minimal enough that the work stays in front.",
+     preview: "https://bentofolio.dev/",
+     images: [
+-      "/media/bentofolio/hero.jpg",
+-      "/media/bentofolio/login.jpg",
+-      "/media/bentofolio/pricing.jpg",
++      { src: "/media/bentofolio/hero.jpg", alt: "Bentofolio hero dashboard" },
++      { src: "/media/bentofolio/login.jpg", alt: "Bentofolio login screen" },
++      { src: "/media/bentofolio/pricing.jpg", alt: "Bentofolio pricing screen" },
++    ],
++    details: [
++      ["Role", "Product design, frontend"],
++      ["Stack", "Next.js, Framer Motion, modular UI"],
++      ["Focus", "Minimal portfolio publishing"],
++      ["Year", "2026"],
++    ],
++    notes: [
++      [
++        "Design direction",
++        "Sharp typography, generous whitespace, compact controls, and motion that reveals hierarchy instead of decorating it.",
++      ],
++      [
++        "Build direction",
++        "Component-first sections, responsive image systems, and reusable animation timing so the experience feels consistent across the app.",
++      ],
+     ],
+   },
+   {
+-    id: 1,
+-    title: "01  AYourluxe",
+-    category: "Web developement",
++    slug: "ayourluxe",
++    title: "AYourluxe",
++    category: "Web development",
+     client: "Zakaria EM",
+     location: "Morocco",
+     year: "2025",
++    summary:
++      "A high-performance landing page for a premium watch brand, bridging editorial design and day-to-day operations.",
+     description:
+-      "Developed a high-performance landing page for a premium watch brand, bridging the gap between editorial design and operational efficiency. I replaced traditional, high-friction checkout flows with a streamlined WhatsApp-integrated gateway, increasing conversion potential by reducing user input. The site is powered by a custom headless inventory system that syncs a bespoke management dashboard with Google Sheets, enabling real-time stock tracking and automatic 'Sold Out' UI transitions without manual code updates.",
++      "Traditional checkout was replaced by a WhatsApp-integrated order flow that asks less of the customer. A custom headless inventory syncs a management dashboard with Google Sheets, so stock updates in real time and products switch to sold out without code changes.",
+     preview: "https://www.ayourluxe.com/",
+     images: [
+-      "/media/ayourluxe/hero.jpg",
+-      "/media/ayourluxe/content.jpg",
+-      "/media/ayourluxe/footer.jpg",
++      { src: "/media/ayourluxe/hero.jpg", alt: "AYourluxe landing page hero" },
++      { src: "/media/ayourluxe/content.jpg", alt: "AYourluxe product section" },
++      { src: "/media/ayourluxe/footer.jpg", alt: "AYourluxe footer" },
++    ],
++    details: [
++      ["Role", "Web development"],
++      ["Client", "Zakaria EM"],
++      ["Focus", "WhatsApp checkout, inventory sync"],
++      ["Year", "2025"],
++    ],
++    notes: [
++      [
++        "Checkout",
++        "A WhatsApp gateway instead of a multi-step checkout, so buyers talk to the seller directly with almost no typing.",
++      ],
++      [
++        "Inventory",
++        "A bespoke dashboard synced with Google Sheets drives live stock and automatic sold-out states across the site.",
++      ],
+     ],
+   },
+   {
+-    id: 2,
+-    title: "02 Afolki Beauty",
+-    category: "Branding",
++    slug: "afolki-beauty",
++    title: "Afolki Beauty",
++    category: "E-commerce",
+     client: "Hamid Fysnoop",
+     location: "Morocco",
+     year: "2025",
++    summary:
++      "A WordPress and WooCommerce storefront engineered for speed and search without losing its premium look.",
+     description:
+-      "For Afolki Beauty, I pushed the limits of WordPress and WooCommerce to achieve a near-perfect 99 PageSpeed Insight score and 90 SEO rating. While many cosmetic sites suffer from slow load times due to heavy imagery, I architected a lightweight, SEO-optimized storefront that doesn't compromise on the premium aesthetic. This project demonstrates my ability to take a standard e-commerce platform and engineer it for maximum visibility and elite performance.",
+-    preview: "www.preview.com",
++      "Cosmetics stores are usually slow because of heavy imagery. Afolki Beauty reached a 99 PageSpeed Insights score and a 90 SEO rating with a lightweight, SEO-first storefront built on a standard e-commerce platform.",
++    preview: null,
+     images: [
+-      "/media/afolki/hero.jpg",
+-      "/media/afolki/content.jpg",
+-      "/media/afolki/footer.jpg",
++      { src: "/media/afolki/hero.jpg", alt: "Afolki Beauty storefront hero" },
++      { src: "/media/afolki/content.jpg", alt: "Afolki Beauty product grid" },
++      { src: "/media/afolki/footer.jpg", alt: "Afolki Beauty footer" },
++    ],
++    details: [
++      ["Role", "E-commerce development"],
++      ["Stack", "WordPress, WooCommerce"],
++      ["Results", "99 PageSpeed, 90 SEO"],
++      ["Year", "2025"],
++    ],
++    notes: [
++      [
++        "Performance",
++        "A lightweight theme, disciplined image handling and a minimal plugin footprint kept the store close to a perfect score.",
++      ],
++      [
++        "Search",
++        "Structured product data and clean, SEO-first page structure give every product page a fair chance to rank.",
++      ],
+     ],
+   },
+ ];
++
++export const getProject = (slug: string) => projects.find((p) => p.slug === slug);
++
++export const site = {
++  email: "chedganemouhssine@gmail.com",
++  phone: "+212 713 086047",
++  call: "https://cal.com/muhsench/45minconsultation?duration=45&overlayCalendar=true",
++  socials: [
++    { label: "LinkedIn", tag: "Work", href: "https://www.linkedin.com/in/mohssine-chedgane/" },
++    { label: "GitHub", tag: "Code", href: "https://github.com/Mohsinech" },
++    { label: "Instagram", tag: "Studio", href: "https://www.instagram.com/milcodestudio/" },
++    { label: "X", tag: "Notes", href: "https://x.com/muhsench" },
++  ],
++};
+diff --git a/app/latest/page.tsx b/app/latest/page.tsx
+index 07c482c..c2c242a 100644
+--- a/app/latest/page.tsx
++++ b/app/latest/page.tsx
+@@ -1,198 +1,7 @@
+-"use client";
+-
+-import Image from "next/image";
+-import { motion } from "framer-motion";
+-import styles from "./latest.module.css";
+-
+-const images = [
+-  {
+-    src: "/media/bentofolio/hero.jpg",
+-    alt: "Bentofolio hero dashboard",
+-  },
+-  {
+-    src: "/media/bentofolio/login.jpg",
+-    alt: "Bentofolio login screen",
+-  },
+-  {
+-    src: "/media/bentofolio/pricing.jpg",
+-    alt: "Bentofolio pricing screen",
+-  },
+-];
+-
+-const details = [
+-  ["Role", "Product design, frontend"],
+-  ["Stack", "Next.js, Framer Motion, modular UI"],
+-  ["Focus", "Minimal portfolio publishing"],
+-  ["Year", "2026"],
+-];
+-
+-const reveal = {
+-  hidden: { y: 32, opacity: 0, filter: "blur(8px)" },
+-  visible: (delay = 0) => ({
+-    y: 0,
+-    opacity: 1,
+-    filter: "blur(0px)",
+-    transition: {
+-      duration: 0.9,
+-      delay,
+-      ease: [0.65, 0.05, 0, 1] as const,
+-    },
+-  }),
+-};
++import CaseStudy from "@/components/CaseStudy/CaseStudy";
++import { projects } from "../data";
+ 
++// The Latest Project modals link here, so this stays the newest case study.
+ export default function LatestPage() {
+-  return (
+-    <main className={styles.main}>
+-      <section className={styles.hero}>
+-        <motion.div
+-          className={styles.kicker}
+-          variants={reveal}
+-          initial="hidden"
+-          animate="visible"
+-        >
+-          <p>Latest project</p>
+-          <p>Case study</p>
+-        </motion.div>
+-
+-        <div className={styles.heroContent}>
+-          <motion.h1
+-            variants={reveal}
+-            initial="hidden"
+-            animate="visible"
+-            custom={0.08}
+-            style={{ viewTransitionName: "read-more" }}
+-          >
+-            Bentofolio
+-          </motion.h1>
+-          <motion.p
+-            variants={reveal}
+-            initial="hidden"
+-            animate="visible"
+-            custom={0.16}
+-          >
+-            A restrained portfolio builder shaped around bento sections, quiet
+-            motion, and clean product screens for creatives who want their work
+-            to feel curated without feeling over-designed.
+-          </motion.p>
+-        </div>
+-      </section>
+-
+-      <section className={styles.cover}>
+-        <motion.div
+-          className={styles.coverImage}
+-          variants={reveal}
+-          initial="hidden"
+-          animate="visible"
+-          custom={0.22}
+-        >
+-          <Image
+-            src="/media/bentofolio/hero.jpg"
+-            alt="Bentofolio hero screen"
+-            fill
+-            priority
+-            sizes="100vw"
+-          />
+-        </motion.div>
+-      </section>
+-
+-      <section className={styles.info}>
+-        <div className={styles.details}>
+-          {details.map(([label, value], index) => (
+-            <motion.div
+-              className={styles.detail}
+-              key={label}
+-              variants={reveal}
+-              initial="hidden"
+-              whileInView="visible"
+-              viewport={{ once: true, margin: "-80px" }}
+-              custom={index * 0.05}
+-            >
+-              <p>{label}</p>
+-              <h2>{value}</h2>
+-            </motion.div>
+-          ))}
+-        </div>
+-
+-        <motion.div
+-          className={styles.statement}
+-          variants={reveal}
+-          initial="hidden"
+-          whileInView="visible"
+-          viewport={{ once: true, margin: "-80px" }}
+-        >
+-          <p>
+-            Bentofolio was built to make a personal site feel like a product:
+-            structured enough to ship fast, flexible enough to make each
+-            portfolio distinct, and minimal enough that the work stays in front.
+-          </p>
+-        </motion.div>
+-      </section>
+-
+-      <section className={styles.gallery}>
+-        <motion.div
+-          className={styles.galleryItem}
+-          variants={reveal}
+-          initial="hidden"
+-          whileInView="visible"
+-          viewport={{ once: true, margin: "-80px" }}
+-        >
+-          <Image
+-            src={images[0].src}
+-            alt={images[0].alt}
+-            fill
+-            sizes="(min-width: 900px) 66vw, 100vw"
+-          />
+-        </motion.div>
+-
+-        <div className={styles.galleryStack}>
+-          {images.slice(1).map((image, index) => (
+-            <motion.div
+-              className={styles.galleryItem}
+-              key={image.src}
+-              variants={reveal}
+-              initial="hidden"
+-              whileInView="visible"
+-              viewport={{ once: true, margin: "-80px" }}
+-              custom={0.08 + index * 0.08}
+-            >
+-              <Image
+-                src={image.src}
+-                alt={image.alt}
+-                fill
+-                sizes="(min-width: 900px) 34vw, 100vw"
+-              />
+-            </motion.div>
+-          ))}
+-        </div>
+-      </section>
+-
+-      <section className={styles.notes}>
+-        <motion.div
+-          variants={reveal}
+-          initial="hidden"
+-          whileInView="visible"
+-          viewport={{ once: true, margin: "-80px" }}
+-        >
+-          <p>Design direction</p>
+-          <h2>
+-            Sharp typography, generous whitespace, compact controls, and motion
+-            that reveals hierarchy instead of decorating it.
+-          </h2>
+-        </motion.div>
+-        <motion.div
+-          variants={reveal}
+-          initial="hidden"
+-          whileInView="visible"
+-          viewport={{ once: true, margin: "-80px" }}
+-          custom={0.08}
+-        >
+-          <p>Build direction</p>
+-          <h2>
+-            Component-first sections, responsive image systems, and reusable
+-            animation timing so the experience feels consistent across the app.
+-          </h2>
+-        </motion.div>
+-      </section>
+-    </main>
+-  );
++  return <CaseStudy project={projects[0]} />;
+ }
+diff --git a/app/layout.tsx b/app/layout.tsx
+index 5d6954d..72ed165 100644
+--- a/app/layout.tsx
++++ b/app/layout.tsx
+@@ -3,7 +3,7 @@ import "@/styles/globals.css";
+ import { Header } from "@/components/layouts";
+ import { SmoothScroll } from "@/utils/index";
+ import ViewTransitionHandler from "@/components/ViewTransitionHandler";
+-import MobileHeader from "@/components/screen/Header/MobileHeader";
++import ContactProvider from "@/components/Contact/ContactProvider";
+ import Preloader from "@/components/Preloader";
+ 
+ export const metadata: Metadata = {
+@@ -96,21 +96,12 @@ export default function RootLayout({
+             }),
+           }}
+         />
+-        <header>
+-          {/* Logic: Hide on mobile, show on desktop */}
+-          <div className="hidden md:block">
+-            <Header />
+-          </div>
+-
+-          {/* Logic: Show on mobile, hide on desktop */}
+-          <div className="block md:hidden">
+-            <MobileHeader />
+-          </div>
+-        </header>
+-
+-        <ViewTransitionHandler />
+-        <SmoothScroll />
+-        {children}
++        <ContactProvider>
++          <Header />
++          <ViewTransitionHandler />
++          <SmoothScroll />
++          {children}
++        </ContactProvider>
+       </body>
+     </html>
+   );
+diff --git a/app/page.module.css b/app/page.module.css
+deleted file mode 100644
+index ca5d0c1..0000000
+--- a/app/page.module.css
++++ /dev/null
+@@ -1,88 +0,0 @@
+-.main {
+-  width: 100%;
+-  height: 100%;
+-  padding: 0 2rem;
+-  overflow: hidden;
+-}
+-
+-@media (max-width: 600px) {
+-  .main {
+-    padding: 0 1rem;
+-  }
+-}
+-
+-/* Hero Section */
+-.hero {
+-  width: 100%;
+-  height: 50dvh;
+-  display: flex;
+-  align-items: flex-end;
+-  /* justify-content: center; */
+-}
+-
+-@media (max-width: 1024px) {
+-  .hero {
+-    height: 35dvh;
+-  }
+-}
+-
+-@media (max-width: 600px) {
+-  .hero {
+-    height: 35dvh;
+-  }
+-}
+-
+-.content p {
+-  font-family: "jet", sans-serif;
+-  font-size: 0.6rem;
+-  line-height: 1.3;
+-  text-transform: uppercase;
+-  color: #545454;
+-  width: 100%;
+-  /* background-color: yellow; */
+-}
+-
+-@media (max-width: 1024px) {
+-  .content p {
+-    font-size: 0.75rem;
+-  }
+-}
+-
+-@media (max-width: 600px) {
+-  .content p {
+-    font-size: 0.55rem;
+-  }
+-}
+-
+-@media (max-width: 400px) {
+-  .content p {
+-    font-size: 0.45rem;
+-  }
+-}
+-
+-/* Project Section */
+-.projects {
+-  width: 100%;
+-  height: 100%;
+-  display: flex;
+-  flex-direction: column;
+-  padding: 10rem 0;
+-}
+-
+-@media (max-width: 1024px) {
+-  .projects {
+-    padding: 6rem 0;
+-  }
+-}
+-
+-@media (max-width: 820px) {
+-  .projects {
+-    padding: 5rem 0;
+-  }
+-}
+-
+-@media (max-width: 600px) {
+-  .projects {
+-    padding: 4rem 0;
+-  }
+-}
+diff --git a/app/page.tsx b/app/page.tsx
+index 483f5f5..4216ed5 100644
+--- a/app/page.tsx
++++ b/app/page.tsx
+@@ -1,73 +1,25 @@
+-"use client";
+-
+-import React, { useState } from "react";
+-import Project from "@/components/Project/Project";
+-import { projectData } from "./data";
+-import styles from "./page.module.css";
+-import ProjectMobile from "@/components/screen/Project/ProjectMobile";
+-
+-const Home = () => {
+-  const [openProjectId, setOpenProjectId] = useState<number | null>(null);
+-
+-  const handleProjectToggle = (id: number) => {
+-    setOpenProjectId((prev) => (prev === id ? null : id));
+-  };
++import HomeGallery from "@/components/Home/HomeGallery";
++import { projects } from "./data";
++import styles from "@/components/Home/home.module.css";
+ 
++export default function Home() {
+   return (
+-    <main className={styles.main}>
+-      <section className={styles.hero}>
+-        <div className={styles.content}>
+-          {/* <h1>
+-              Hey, I&apos;m mohssine. I&apos;m a fullstack creative engineer who
+-              builds interfaces so polished they’ll make your retina screen feel
+-              underqualified. I&apos;m also a basketballer who has yet to meet a
+-              hoope he can’t disappoint, a content creator capturing the
+-              cinematic side of my own CHAOS, and a proud product of morocco
+-              operating internationally but still powered by at least five cups
+-              of min tea a day.
+-            </h1> */}
+-
+-          <div className={styles.par}>
+-            <p>
+-              [SYSTEM LOG]: Current rank: Silver in Rocket League (please
+-              don&apos;t ask).
+-            </p>
+-            <p>Current status: $0 in the bank, $1M in the vision.</p>
+-            <p> Current hunger: 8/10 for seafood and world domination.</p>
+-          </div>
+-        </div>
+-      </section>
+-
+-      {/* Project Section */}
+-      <section className={styles.projects}>
+-        {/*  */}
+-        <div className={styles.space}>
+-          {projectData.map((data) => (
+-            <React.Fragment key={data.id}>
+-              <div className="hidden lg:block">
+-                <Project
+-                  key={data.id}
+-                  {...data}
+-                  isOpen={openProjectId === data.id}
+-                  hasActive={openProjectId !== null}
+-                  onToggle={handleProjectToggle}
+-                />
+-              </div>
+-              <div className="block lg:hidden">
+-                <ProjectMobile
+-                  key={data.id}
+-                  {...data}
+-                  isOpen={openProjectId === data.id}
+-                  hasActive={openProjectId !== null}
+-                  onToggle={handleProjectToggle}
+-                />
+-              </div>
+-            </React.Fragment>
+-          ))}
+-        </div>
+-      </section>
++    <main className={styles.home}>
++      <h1 className="sr-only">Mohssine Chedgane, freelance designer and developer</h1>
++      <HomeGallery projects={projects} />
++      <div className={styles.foot}>
++        <p className={styles.intro}>
++          I&apos;m Mohssine, a freelance designer and developer in Rabat, Morocco.{" "}
++          <span>
++            I design and build fast websites, online stores and product interfaces for brands and
++            founders worldwide.
++          </span>
++        </p>
++        <p className={styles.hint}>
++          <i aria-hidden="true" />
++          Drag or scroll
++        </p>
++      </div>
+     </main>
+   );
+-};
+-
+-export default Home;
++}
+diff --git a/app/sitemap.ts b/app/sitemap.ts
+index 8fb4379..15b4c77 100644
+--- a/app/sitemap.ts
++++ b/app/sitemap.ts
+@@ -1,12 +1,20 @@
+ import type { MetadataRoute } from "next";
++import { projects } from "./data";
+ 
+-const routes = ["", "/latest", "/contact"];
++const base = "https://mohssinechedgane.com";
+ 
+ export default function sitemap(): MetadataRoute.Sitemap {
+-  return routes.map((route) => ({
+-    url: `https://mohssinechedgane.com${route}`,
++  const pages = ["", "/latest", "/contact"].map((route) => ({
++    url: `${base}${route}`,
+     lastModified: new Date(),
+-    changeFrequency: route === "" ? "weekly" : "monthly",
++    changeFrequency: route === "" ? ("weekly" as const) : ("monthly" as const),
+     priority: route === "" ? 1 : 0.8,
+   }));
++  const work = projects.map((p) => ({
++    url: `${base}/work/${p.slug}`,
++    lastModified: new Date(),
++    changeFrequency: "yearly" as const,
++    priority: 0.7,
++  }));
++  return [...pages, ...work];
+ }
+diff --git a/app/work/[slug]/page.tsx b/app/work/[slug]/page.tsx
+new file mode 100644
+index 0000000..826eeb7
+--- /dev/null
++++ b/app/work/[slug]/page.tsx
+@@ -0,0 +1,36 @@
++import type { Metadata } from "next";
++import { notFound } from "next/navigation";
++import CaseStudy from "@/components/CaseStudy/CaseStudy";
++import { getProject, projects } from "@/app/data";
++
++type Props = { params: Promise<{ slug: string }> };
++
++export const dynamicParams = false;
++
++export function generateStaticParams() {
++  return projects.map((p) => ({ slug: p.slug }));
++}
++
++export async function generateMetadata({ params }: Props): Promise<Metadata> {
++  const { slug } = await params;
++  const project = getProject(slug);
++  if (!project) return {};
++  return {
++    title: `${project.title} Case Study`,
++    description: project.summary,
++    alternates: { canonical: `/work/${project.slug}` },
++    openGraph: {
++      title: `${project.title} Case Study • Mohssine Chedgane`,
++      description: project.summary,
++      url: `/work/${project.slug}`,
++      images: [project.images[0].src],
++    },
++  };
++}
++
++export default async function WorkPage({ params }: Props) {
++  const { slug } = await params;
++  const project = getProject(slug);
++  if (!project) return notFound();
++  return <CaseStudy key={project.slug} project={project} />;
++}
+diff --git a/components/ArchiveMobile/Archive.tsx b/components/ArchiveMobile/Archive.tsx
+deleted file mode 100644
+index bf1abb1..0000000
+--- a/components/ArchiveMobile/Archive.tsx
++++ /dev/null
+@@ -1,42 +0,0 @@
+-"use client";
+-
+-import React from "react";
+-import styles from "./archive.module.css";
+-import ScrambleText from "@/utils/ScrambleSimple/ScrambleSimple";
+-import Link from "next/link";
+-
+-interface ArchiveProps {
+-  id: number;
+-  title: string;
+-  client: string;
+-  year: number;
+-  projectUrl: string;
+-  num: string;
+-}
+-
+-const ArchiveListMobile = ({
+-  id,
+-  title,
+-  client,
+-  year,
+-  num,
+-
+-  projectUrl,
+-}: ArchiveProps) => {
+-  return (
+-    <div className={styles.archive}>
+-      <Link href={projectUrl} target="_blank" rel="noopener noreferrer">
+-        <div key={id} className={styles.archiveItem}>
+-          <div className="flex items-center gap-2">
+-            <ScrambleText className={styles.h2} label={num} />
+-            <ScrambleText className={styles.h2} label={title} />
+-          </div>
+-          <ScrambleText className={styles.h2} label={client} />
+-          <ScrambleText className={styles.h2} label={year.toString()} />
+-        </div>
+-      </Link>
+-    </div>
+-  );
+-};
+-
+-export default ArchiveListMobile;
+diff --git a/components/ArchiveMobile/archive.module.css b/components/ArchiveMobile/archive.module.css
+deleted file mode 100644
+index 4fa017c..0000000
+--- a/components/ArchiveMobile/archive.module.css
++++ /dev/null
+@@ -1,49 +0,0 @@
+-.archive {
+-  width: 100%;
+-  display: none;
+-  flex-direction: column;
+-}
+-
+-/* Show mobile version only on mobile */
+-@media (max-width: 600px) {
+-  .archive {
+-    display: flex;
+-  }
+-}
+-
+-.archiveItem {
+-  display: grid;
+-  grid-template-columns: repeat(3, 1fr);
+-  padding: 0.2rem 0;
+-  transition: 0.5s cubic-bezier(0.65, 0.05, 0, 1);
+-  border-top: 1px solid transparent;
+-  border-bottom: 1px solid transparent;
+-  padding: 0.3rem 0;
+-}
+-
+-/* .archiveItem h2, */
+-.archiveItem .h2 {
+-  color: #444;
+-  font-family: "jet", sans-serif;
+-  text-transform: uppercase;
+-  font-size: 0.75rem;
+-  letter-spacing: -0.05rem;
+-  line-height: 1;
+-  transition: 0.5s cubic-bezier(0.65, 0.05, 0, 1);
+-  width: fit-content;
+-}
+-
+-/* .archiveItem:hover h2, */
+-.archiveItem:hover .h2 {
+-  color: #f1f1f1;
+-}
+-
+-.archiveItem .h2:nth-child(3) {
+-  width: 100%;
+-  text-align: right;
+-}
+-
+-.archiveItem:hover {
+-  border-top: 1px solid #f1f1f1;
+-  border-bottom: 1px solid #f1f1f1;
+-}
+diff --git a/components/CaseStudy/CaseStudy.tsx b/components/CaseStudy/CaseStudy.tsx
+new file mode 100644
+index 0000000..bea0da6
+--- /dev/null
++++ b/components/CaseStudy/CaseStudy.tsx
+@@ -0,0 +1,130 @@
++"use client";
++
++import Image from "next/image";
++import Link from "next/link";
++import { motion } from "framer-motion";
++import { projects, type ProjectInfo } from "@/app/data";
++import styles from "./case.module.css";
++
++const reveal = {
++  hidden: { y: 32, opacity: 0, filter: "blur(8px)" },
++  visible: (delay = 0) => ({
++    y: 0,
++    opacity: 1,
++    filter: "blur(0px)",
++    transition: {
++      duration: 0.9,
++      delay,
++      ease: [0.65, 0.05, 0, 1] as const,
++    },
++  }),
++};
++
++const inView = {
++  variants: reveal,
++  initial: "hidden",
++  whileInView: "visible",
++  viewport: { once: true, margin: "-80px" },
++} as const;
++
++/** One case study page, laid out like the original /latest page, for any project. */
++export default function CaseStudy({ project }: { project: ProjectInfo }) {
++  const [cover, ...rest] = project.images;
++  const index = projects.findIndex((p) => p.slug === project.slug);
++  const next = projects[(index + 1) % projects.length];
++
++  return (
++    <main className={styles.main}>
++      <section className={styles.hero}>
++        <motion.div className={styles.kicker} variants={reveal} initial="hidden" animate="visible">
++          <p>{project.category}</p>
++          <p>Case study, {project.year}</p>
++        </motion.div>
++
++        <div className={styles.heroContent}>
++          <motion.h1
++            variants={reveal}
++            initial="hidden"
++            animate="visible"
++            custom={0.08}
++            style={{ viewTransitionName: "read-more" }}
++          >
++            {project.title}
++          </motion.h1>
++          <motion.p variants={reveal} initial="hidden" animate="visible" custom={0.16}>
++            {project.summary}
++          </motion.p>
++        </div>
++      </section>
++
++      <section className={styles.cover}>
++        <motion.div
++          className={styles.coverImage}
++          variants={reveal}
++          initial="hidden"
++          animate="visible"
++          custom={0.22}
++        >
++          <Image src={cover.src} alt={cover.alt} fill priority sizes="100vw" />
++        </motion.div>
++      </section>
++
++      <section className={styles.info}>
++        <div className={styles.details}>
++          {project.details.map(([label, value], i) => (
++            <motion.div className={styles.detail} key={label} {...inView} custom={i * 0.05}>
++              <p>{label}</p>
++              <h2>{value}</h2>
++            </motion.div>
++          ))}
++        </div>
++
++        <motion.div className={styles.statement} {...inView}>
++          <p>{project.description}</p>
++          {project.preview && (
++            <a
++              className={styles.visit}
++              href={project.preview}
++              target="_blank"
++              rel="noopener noreferrer"
++            >
++              Visit live site
++            </a>
++          )}
++        </motion.div>
++      </section>
++
++      <section className={styles.gallery}>
++        <motion.div className={styles.galleryItem} {...inView}>
++          <Image src={cover.src} alt={cover.alt} fill sizes="(min-width: 900px) 66vw, 100vw" />
++        </motion.div>
++        <div className={styles.galleryStack}>
++          {rest.map((image, i) => (
++            <motion.div className={styles.galleryItem} key={image.src} {...inView} custom={0.08 + i * 0.08}>
++              <Image src={image.src} alt={image.alt} fill sizes="(min-width: 900px) 34vw, 100vw" />
++            </motion.div>
++          ))}
++        </div>
++      </section>
++
++      <section className={styles.notes}>
++        {project.notes.map(([label, text], i) => (
++          <motion.div key={label} {...inView} custom={i * 0.08}>
++            <p>{label}</p>
++            <h2>{text}</h2>
++          </motion.div>
++        ))}
++      </section>
++
++      <nav className={styles.next} aria-label="Next project">
++        <p>Next project</p>
++        <Link href={`/work/${next.slug}`} data-vt="true" className={styles.nextLink}>
++          {next.title}
++        </Link>
++        <Link href="/" data-vt="true" className={styles.allWork}>
++          All work
++        </Link>
++      </nav>
++    </main>
++  );
++}
+diff --git a/app/latest/latest.module.css b/components/CaseStudy/case.module.css
+similarity index 76%
+rename from app/latest/latest.module.css
+rename to components/CaseStudy/case.module.css
+index 4fdc1f9..57c076e 100644
+--- a/app/latest/latest.module.css
++++ b/components/CaseStudy/case.module.css
+@@ -297,3 +297,69 @@
+     padding: 1rem;
+   }
+ }
++
++/* ---------- Additions for the shared case study ---------- */
++.visit {
++  display: inline-block;
++  margin-top: 1.5rem;
++  background: #171717;
++  color: #f1f1f1;
++  border-radius: 5px;
++  padding: 8px 10px;
++  font-family: "jet", sans-serif;
++  font-size: 0.7rem;
++  text-transform: uppercase;
++  letter-spacing: -0.045rem;
++  transition: background-color 0.3s cubic-bezier(0.65, 0.05, 0, 1);
++}
++.visit:hover {
++  background: #333;
++}
++
++.next {
++  display: grid;
++  grid-template-columns: 2fr 1.5fr;
++  gap: 1rem 2rem;
++  align-items: end;
++  padding: 1rem 0 4rem;
++  border-top: 1px solid rgba(23, 23, 23, 0.16);
++}
++.next p {
++  grid-column: 1 / -1;
++  font-family: "jet", sans-serif;
++  font-size: 0.68rem;
++  text-transform: uppercase;
++  color: #777;
++}
++.nextLink {
++  font-family: "mon", sans-serif;
++  font-weight: 800;
++  font-size: clamp(3rem, 8vw, 9rem);
++  line-height: 0.85;
++  letter-spacing: -0.025em;
++  transition: color 0.4s cubic-bezier(0.65, 0.05, 0, 1);
++}
++.nextLink:hover {
++  color: #777;
++}
++.allWork {
++  justify-self: end;
++  font-family: "jet", sans-serif;
++  font-size: 0.7rem;
++  text-transform: uppercase;
++  background: #e6e6e680;
++  border-radius: 5px;
++  padding: 8px 10px;
++}
++.allWork:hover {
++  background: #dcd9d9;
++}
++
++@media (max-width: 600px) {
++  .next {
++    grid-template-columns: 1fr;
++  }
++  .allWork {
++    justify-self: start;
++  }
++}
+diff --git a/components/Contact/ContactProvider.tsx b/components/Contact/ContactProvider.tsx
+new file mode 100644
+index 0000000..fcece41
+--- /dev/null
++++ b/components/Contact/ContactProvider.tsx
+@@ -0,0 +1,36 @@
++"use client";
++
++import { createContext, useCallback, useContext, useState } from "react";
++import ContactSheet, { type ContactTab } from "./ContactSheet";
++
++type ContactContextValue = {
++  isOpen: boolean;
++  open: (tab?: ContactTab) => void;
++  close: () => void;
++};
++
++const ContactContext = createContext<ContactContextValue>({
++  isOpen: false,
++  open: () => {},
++  close: () => {},
++});
++
++export const useContact = () => useContext(ContactContext);
++
++export default function ContactProvider({ children }: { children: React.ReactNode }) {
++  const [isOpen, setIsOpen] = useState(false);
++  const [tab, setTab] = useState<ContactTab>("project");
++
++  const open = useCallback((t?: ContactTab) => {
++    if (t) setTab(t);
++    setIsOpen(true);
++  }, []);
++  const close = useCallback(() => setIsOpen(false), []);
++
++  return (
++    <ContactContext.Provider value={{ isOpen, open, close }}>
++      {children}
++      <ContactSheet isOpen={isOpen} tab={tab} onTab={setTab} onClose={close} />
++    </ContactContext.Provider>
++  );
++}
+diff --git a/components/Contact/ContactSheet.tsx b/components/Contact/ContactSheet.tsx
+new file mode 100644
+index 0000000..7024d4b
+--- /dev/null
++++ b/components/Contact/ContactSheet.tsx
+@@ -0,0 +1,377 @@
++"use client";
++
++import { useEffect, useRef, useState } from "react";
++import { usePathname, useRouter } from "next/navigation";
++import { site } from "@/app/data";
++import { sendEmail, type ContactPayload } from "@/app/actions";
++import styles from "./contact.module.css";
++
++export type ContactTab = "project" | "hiring" | "email";
++
++type ChoiceField = { kind: "check" | "radio"; id: string; label: string; options: string[] };
++type InputField = { kind: "text" | "email" | "area"; id: string; label: string; placeholder: string; required?: boolean };
++type Field = ChoiceField | InputField;
++const isChoice = (f: Field): f is ChoiceField => f.kind === "check" || f.kind === "radio";
++
++const projectFields: Field[] = [
++  {
++    kind: "check",
++    id: "scope",
++    label: "Scope",
++    options: [
++      "Website or landing page",
++      "E-commerce store",
++      "Web app or SaaS",
++      "UI design",
++      "Performance and SEO",
++      "Not sure yet",
++    ],
++  },
++  { kind: "radio", id: "format", label: "Format", options: ["One-off project", "Freelance support", "Ongoing retainer"] },
++  {
++    kind: "radio",
++    id: "budget",
++    label: "Budget",
++    options: ["Under $1,500", "$1,500 – $3,000", "$3,000 – $6,000", "$6,000+", "Let's chat first"],
++  },
++  { kind: "text", id: "name", label: "Name", placeholder: "Enter name", required: true },
++  { kind: "email", id: "email", label: "Email", placeholder: "Enter email", required: true },
++  { kind: "text", id: "company", label: "Company", placeholder: "Enter company or project name" },
++  { kind: "text", id: "timeline", label: "Timeline", placeholder: "Start date and deadline" },
++  { kind: "area", id: "note", label: "Note", placeholder: "A few words about the project or links" },
++];
++
++const hiringFields: Field[] = [
++  { kind: "radio", id: "type", label: "Role type", options: ["Full-time", "Contract", "Agency partnership"] },
++  { kind: "radio", id: "location", label: "Location", options: ["Remote", "Hybrid", "On-site in Morocco"] },
++  { kind: "text", id: "name", label: "Name", placeholder: "Enter name", required: true },
++  { kind: "email", id: "email", label: "Email", placeholder: "Enter email", required: true },
++  { kind: "text", id: "company", label: "Company", placeholder: "Enter company name" },
++  { kind: "text", id: "role", label: "Role", placeholder: "Job title or a link to the listing" },
++  { kind: "area", id: "note", label: "Note", placeholder: "Anything else I should know" },
++];
++
++const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
++type Status = "idle" | "sending" | "sent" | "failed";
++
++export default function ContactSheet({
++  isOpen,
++  tab,
++  onTab,
++  onClose,
++}: {
++  isOpen: boolean;
++  tab: ContactTab;
++  onTab: (t: ContactTab) => void;
++  onClose: () => void;
++}) {
++  const sheetRef = useRef<HTMLElement>(null);
++  const bodyRef = useRef<HTMLDivElement>(null);
++  const lastFocus = useRef<HTMLElement | null>(null);
++  const router = useRouter();
++  const pathname = usePathname();
++
++  const [values, setValues] = useState<Record<string, string | string[]>>({});
++  const [errors, setErrors] = useState<Record<string, string>>({});
++  const [status, setStatus] = useState<Status>("idle");
++  const [copied, setCopied] = useState(false);
++
++  const close = () => {
++    onClose();
++    // /contact opens the sheet over the home page; closing returns to home.
++    if (pathname === "/contact") router.replace("/", { scroll: false });
++  };
++
++  // Lock page scroll, remember focus, and focus the active tab when opening.
++  useEffect(() => {
++    if (!isOpen) return;
++    lastFocus.current = document.activeElement as HTMLElement | null;
++    const html = document.documentElement;
++    const prev = html.style.overflow;
++    html.style.overflow = "hidden";
++    const id = setTimeout(() => sheetRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus(), 60);
++    return () => {
++      clearTimeout(id);
++      html.style.overflow = prev;
++      lastFocus.current?.focus?.();
++    };
++  }, [isOpen]);
++
++  // Escape closes; Tab stays inside the sheet.
++  useEffect(() => {
++    if (!isOpen) return;
++    const onKey = (e: KeyboardEvent) => {
++      if (e.key === "Escape") close();
++      if (e.key !== "Tab" || !sheetRef.current) return;
++      const f = [...sheetRef.current.querySelectorAll<HTMLElement>("button, input, textarea, a[href]")].filter(
++        (el) => !(el as HTMLButtonElement).disabled && el.offsetParent !== null,
++      );
++      if (!f.length) return;
++      if (e.shiftKey && document.activeElement === f[0]) {
++        e.preventDefault();
++        f[f.length - 1].focus();
++      } else if (!e.shiftKey && document.activeElement === f[f.length - 1]) {
++        e.preventDefault();
++        f[0].focus();
++      }
++    };
++    window.addEventListener("keydown", onKey);
++    return () => window.removeEventListener("keydown", onKey);
++  });
++
++  const switchTab = (t: ContactTab) => {
++    onTab(t);
++    setErrors({});
++    setStatus("idle");
++    bodyRef.current?.scrollTo({ top: 0 });
++  };
++
++  const setValue = (id: string, v: string | string[]) => {
++    setValues((s) => ({ ...s, [id]: v }));
++    if (errors[id]) setErrors((e) => ({ ...e, [id]: "" }));
++  };
++
++  const toggle = (id: string, option: string) => {
++    const cur = Array.isArray(values[id]) ? (values[id] as string[]) : [];
++    setValue(id, cur.includes(option) ? cur.filter((o) => o !== option) : [...cur, option]);
++  };
++
++  const onSubmit = async (e: React.FormEvent, fields: Field[]) => {
++    e.preventDefault();
++    if (status === "sending") return;
++    const name = String(values.name ?? "").trim();
++    const email = String(values.email ?? "").trim();
++    const er: Record<string, string> = {};
++    if (!name) er.name = "Add your name.";
++    if (!EMAIL_RE.test(email)) er.email = "Add an email address I can reply to.";
++    setErrors(er);
++    if (Object.keys(er).length) return;
++
++    const answers = fields
++      .filter((f) => f.id !== "name" && f.id !== "email")
++      .map((f) => {
++        const v = values[f.id];
++        return { label: f.label, value: Array.isArray(v) ? v.join(", ") : String(v ?? "").trim() };
++      })
++      .filter((a) => a.value);
++
++    const payload: ContactPayload = {
++      kind: tab === "hiring" ? "hiring" : "project",
++      name,
++      email,
++      answers,
++      website: String(values.website ?? ""),
++    };
++    setStatus("sending");
++    const res = await sendEmail(payload);
++    if (res.success) {
++      setStatus("sent");
++      setValues({});
++    } else setStatus("failed");
++  };
++
++  const copyEmail = async () => {
++    try {
++      await navigator.clipboard.writeText(site.email);
++      setCopied(true);
++      setTimeout(() => setCopied(false), 2000);
++    } catch {
++      const el = document.getElementById("contact-address");
++      if (el) window.getSelection()?.selectAllChildren(el);
++    }
++  };
++
++  const renderField = (f: Field, i: number) => {
++    const n = String(i + 1).padStart(2, "0");
++    if (isChoice(f)) {
++      const cur = values[f.id];
++      return (
++        <div key={f.id} className={styles.row} role="group" aria-labelledby={`contact-${f.id}-label`}>
++          <span className={styles.q} id={`contact-${f.id}-label`}>
++            <span className={styles.n}>{n}</span>
++            {f.label}
++          </span>
++          <div className={styles.opts}>
++            {f.options.map((o) => (
++              <label key={o} className={styles.opt}>
++                <input
++                  type={f.kind === "check" ? "checkbox" : "radio"}
++                  name={f.id}
++                  value={o}
++                  checked={f.kind === "check" ? Array.isArray(cur) && cur.includes(o) : cur === o}
++                  onChange={() => (f.kind === "check" ? toggle(f.id, o) : setValue(f.id, o))}
++                />
++                {o}
++              </label>
++            ))}
++          </div>
++        </div>
++      );
++    }
++    const inputId = `contact-${f.id}`;
++    const err = errors[f.id];
++    const common = {
++      id: inputId,
++      name: f.id,
++      placeholder: f.placeholder,
++      value: String(values[f.id] ?? ""),
++      "aria-invalid": !!err,
++      "aria-describedby": err ? `${inputId}-error` : undefined,
++    };
++    return (
++      <div key={f.id} className={styles.row}>
++        <label className={styles.q} htmlFor={inputId}>
++          <span className={styles.n}>{n}</span>
++          {f.label}
++          {f.required && "*"}
++        </label>
++        {f.kind === "area" ? (
++          <textarea {...common} rows={2} onChange={(e) => setValue(f.id, e.target.value)} />
++        ) : (
++          <input
++            {...common}
++            type={f.kind === "email" ? "email" : "text"}
++            autoComplete={f.id === "email" ? "email" : f.id === "name" ? "name" : "off"}
++            onChange={(e) => setValue(f.id, e.target.value)}
++          />
++        )}
++        {err && (
++          <p id={`${inputId}-error`} className={styles.err}>
++            {err}
++          </p>
++        )}
++      </div>
++    );
++  };
++
++  const form = (title: string, aside: React.ReactNode, fields: Field[]) => (
++    <>
++      <div className={styles.intro}>
++        <h2 id="contact-title">{title}</h2>
++        <div className={styles.aside}>{aside}</div>
++      </div>
++      {status === "sent" ? (
++        <div className={styles.done} role="status">
++          <h3>Message sent.</h3>
++          <p>Thanks. I&apos;ll reply by email.</p>
++          <button type="button" className={styles.pill} onClick={() => setStatus("idle")}>
++            Send another
++          </button>
++        </div>
++      ) : (
++        <form className={styles.rows} onSubmit={(e) => onSubmit(e, fields)} noValidate>
++          {fields.map(renderField)}
++          <div className={styles.honeypot} aria-hidden="true">
++            <label htmlFor="contact-website">Website</label>
++            <input
++              id="contact-website"
++              tabIndex={-1}
++              autoComplete="off"
++              value={String(values.website ?? "")}
++              onChange={(e) => setValue("website", e.target.value)}
++            />
++          </div>
++          <div className={styles.sendRow}>
++            <p className={styles.mono}>
++              {status === "failed" ? (
++                <span role="alert" className={styles.failed}>
++                  The message didn&apos;t go through. Try again or use the Email tab.
++                </span>
++              ) : (
++                "* Required"
++              )}
++            </p>
++            <button type="submit" className={styles.send} disabled={status === "sending"}>
++              {status === "sending" ? "Sending…" : "Send"}
++            </button>
++          </div>
++        </form>
++      )}
++    </>
++  );
++
++  return (
++    <>
++      <div className={styles.scrim} data-open={isOpen} onClick={close} aria-hidden="true" data-lenis-prevent />
++      <section
++        ref={sheetRef}
++        className={styles.sheet}
++        data-open={isOpen}
++        role="dialog"
++        aria-modal="true"
++        aria-labelledby="contact-title"
++        inert={!isOpen}
++      >
++        <div className={styles.bar}>
++          <div className={styles.tabs} role="tablist" aria-label="Contact options">
++            {(["project", "hiring", "email"] as const).map((t) => (
++              <button
++                key={t}
++                type="button"
++                role="tab"
++                aria-selected={tab === t}
++                className={styles.tab}
++                onClick={() => switchTab(t)}
++              >
++                {t}
++              </button>
++            ))}
++          </div>
++          <button type="button" className={styles.close} onClick={close}>
++            Close
++          </button>
++        </div>
++
++        <div className={styles.body} ref={bodyRef} data-lenis-prevent>
++          {tab === "project" &&
++            form(
++              "let's build something together",
++              <>
++                <p>Tell me about your project and I&apos;ll get back to you by email.</p>
++                <p>
++                  Prefer to talk?{" "}
++                  <a href={site.call} target="_blank" rel="noopener noreferrer">
++                    Book a free 45-minute call
++                  </a>
++                </p>
++              </>,
++              projectFields,
++            )}
++          {tab === "hiring" &&
++            form(
++              "hiring for your team?",
++              <p>I&apos;m open to remote roles and agency partnerships worldwide, and on-site roles in Morocco.</p>,
++              hiringFields,
++            )}
++          {tab === "email" && (
++            <>
++              <div className={styles.intro}>
++                <h2 id="contact-title">or just write to me</h2>
++                <div className={styles.aside}>
++                  <p>Email and WhatsApp both work.</p>
++                </div>
++              </div>
++              <div className={styles.emailPane}>
++                <div>
++                  <p className={styles.label}>Email</p>
++                  <a id="contact-address" className={styles.big} href={`mailto:${site.email}`}>
++                    {site.email}
++                  </a>
++                  <button type="button" className={styles.pill} onClick={copyEmail}>
++                    {copied ? "Copied" : "Copy email"}
++                  </button>
++                </div>
++                <div>
++                  <p className={styles.label}>Phone and WhatsApp</p>
++                  <a className={styles.big} href={`tel:${site.phone.replaceAll(" ", "")}`}>
++                    {site.phone}
++                  </a>
++                </div>
++              </div>
++            </>
++          )}
++        </div>
++      </section>
++    </>
++  );
++}
+diff --git a/components/Contact/OpenContact.tsx b/components/Contact/OpenContact.tsx
+new file mode 100644
+index 0000000..caf62bf
+--- /dev/null
++++ b/components/Contact/OpenContact.tsx
+@@ -0,0 +1,13 @@
++"use client";
++
++import { useEffect } from "react";
++import { useContact } from "./ContactProvider";
++
++/** Opens the contact sheet once on mount (used by the /contact route). */
++export default function OpenContact() {
++  const { open } = useContact();
++  useEffect(() => {
++    open("project");
++  }, [open]);
++  return null;
++}
+diff --git a/components/Contact/contact.module.css b/components/Contact/contact.module.css
+new file mode 100644
+index 0000000..36636e1
+--- /dev/null
++++ b/components/Contact/contact.module.css
+@@ -0,0 +1,346 @@
++/* Contact sheet: slides up over the page, dark so it reads against the light site. */
++.scrim {
++  position: fixed;
++  inset: 0;
++  z-index: 2000;
++  background: rgba(0, 0, 0, 0.35);
++  backdrop-filter: blur(6px);
++  -webkit-backdrop-filter: blur(6px);
++  opacity: 0;
++  pointer-events: none;
++  transition: opacity 0.6s cubic-bezier(0.65, 0.05, 0, 1);
++}
++.scrim[data-open="true"] {
++  opacity: 1;
++  pointer-events: auto;
++}
++
++.sheet {
++  position: fixed;
++  z-index: 2001;
++  left: 50%;
++  bottom: 0;
++  width: min(980px, calc(100% - 4rem));
++  height: calc(100% - 4.5rem);
++  background: #171717;
++  color: #f1f1f1;
++  display: flex;
++  flex-direction: column;
++  transform: translate(-50%, 104%);
++  visibility: hidden;
++  transition:
++    transform 0.9s cubic-bezier(0.65, 0.05, 0, 1),
++    visibility 0s 0.9s;
++}
++.sheet[data-open="true"] {
++  transform: translate(-50%, 0);
++  visibility: visible;
++  transition: transform 0.9s cubic-bezier(0.65, 0.05, 0, 1);
++}
++
++@media (max-width: 600px) {
++  .sheet {
++    width: 100%;
++    height: calc(100% - 3rem);
++  }
++}
++
++.bar {
++  display: flex;
++  justify-content: space-between;
++  align-items: center;
++  padding: 1.25rem clamp(1.25rem, 3vw, 2.5rem) 0;
++}
++
++.tabs {
++  display: flex;
++  gap: 1.25rem;
++}
++
++.tab,
++.close {
++  background: none;
++  border: 0;
++  padding: 4px 0;
++  cursor: pointer;
++  color: #8c8c8c;
++  font-family: "jet", monospace;
++  font-size: 0.75rem;
++  text-transform: uppercase;
++  letter-spacing: -0.02em;
++}
++.tab:hover,
++.close:hover {
++  color: #f1f1f1;
++}
++.tab[aria-selected="true"] {
++  color: #f1f1f1;
++  text-decoration: underline;
++  text-underline-offset: 4px;
++  text-decoration-thickness: 1px;
++}
++
++.body {
++  flex: 1;
++  overflow-y: auto;
++  overscroll-behavior: contain;
++  padding: 0 clamp(1.25rem, 3vw, 2.5rem) 2.5rem;
++}
++
++/* ---------- Intro ---------- */
++.intro {
++  display: grid;
++  grid-template-columns: 1.4fr 1fr;
++  gap: 2rem;
++  padding: 2.5rem 0 3rem;
++  border-bottom: 1px solid rgba(241, 241, 241, 0.16);
++}
++.intro h2 {
++  margin: 0;
++  font-family: "mon", sans-serif;
++  font-weight: 500;
++  font-size: clamp(2.75rem, 6.5vw, 5.5rem);
++  line-height: 0.92;
++  letter-spacing: -0.045em;
++  text-wrap: balance;
++}
++.aside {
++  align-self: end;
++  display: grid;
++  gap: 1rem;
++  font-family: "jet", monospace;
++  font-size: 0.72rem;
++  line-height: 1.4;
++  text-transform: uppercase;
++  color: #8c8c8c;
++}
++.aside p {
++  margin: 0;
++}
++.aside a {
++  color: #f1f1f1;
++  text-decoration: underline;
++  text-underline-offset: 3px;
++}
++
++@media (max-width: 700px) {
++  .intro {
++    grid-template-columns: 1fr;
++  }
++}
++
++/* ---------- Rows ---------- */
++.rows {
++  display: grid;
++}
++
++.row {
++  display: grid;
++  grid-template-columns: 1.4fr 1fr;
++  gap: 2rem;
++  padding: 1.1rem 0;
++  border-bottom: 1px solid rgba(241, 241, 241, 0.16);
++  align-items: start;
++}
++.row:focus-within {
++  border-bottom-color: #f1f1f1;
++}
++
++.q {
++  display: flex;
++  gap: 1.5rem;
++  align-items: baseline;
++  font-family: "jet", monospace;
++  font-size: 0.72rem;
++  text-transform: uppercase;
++}
++.n {
++  color: #8c8c8c;
++  min-width: 1.6rem;
++  font-variant-numeric: tabular-nums;
++}
++
++.opts {
++  display: grid;
++  gap: 0.35rem;
++}
++.opt {
++  display: flex;
++  gap: 0.6rem;
++  align-items: center;
++  font-family: "jet", monospace;
++  font-size: 0.72rem;
++  text-transform: uppercase;
++  color: #8c8c8c;
++  cursor: pointer;
++  transition: color 0.2s;
++}
++.opt:hover,
++.opt:has(input:checked) {
++  color: #f1f1f1;
++}
++.opt input {
++  appearance: none;
++  width: 11px;
++  height: 11px;
++  margin: 0;
++  border: 1px solid currentColor;
++  cursor: pointer;
++  flex: none;
++}
++.opt input[type="radio"] {
++  border-radius: 50%;
++}
++.opt input:checked {
++  background: #f1f1f1;
++  border-color: #f1f1f1;
++}
++.opt input:focus-visible {
++  outline: 1px solid #f1f1f1;
++  outline-offset: 2px;
++}
++
++.row input,
++.row textarea {
++  width: 100%;
++  font-family: "jet", monospace;
++  font-size: 0.78rem;
++  color: #f1f1f1;
++  background: transparent;
++  border: 0;
++  padding: 0;
++  resize: none;
++  field-sizing: content;
++  min-height: 1.4em;
++}
++.row input::placeholder,
++.row textarea::placeholder {
++  color: #5c5c5c;
++}
++.row input:focus,
++.row textarea:focus {
++  outline: none;
++}
++
++.err {
++  grid-column: 2;
++  margin: -0.4rem 0 0;
++  color: #ff8a7a;
++  font-family: "jet", monospace;
++  font-size: 0.7rem;
++}
++
++@media (max-width: 700px) {
++  .row {
++    grid-template-columns: 1fr;
++    gap: 0.7rem;
++  }
++  .err {
++    grid-column: 1;
++  }
++}
++
++.honeypot {
++  position: absolute;
++  left: -10000px;
++  width: 1px;
++  height: 1px;
++  overflow: hidden;
++}
++
++/* ---------- Send ---------- */
++.sendRow {
++  display: flex;
++  justify-content: space-between;
++  align-items: end;
++  gap: 1rem;
++  padding-top: 2.5rem;
++}
++.mono,
++.label {
++  margin: 0;
++  font-family: "jet", monospace;
++  font-size: 0.68rem;
++  text-transform: uppercase;
++  color: #8c8c8c;
++}
++.failed {
++  color: #ff8a7a;
++}
++.send {
++  background: none;
++  border: 0;
++  padding: 0;
++  cursor: pointer;
++  color: #f1f1f1;
++  font-family: "mon", sans-serif;
++  font-size: clamp(2rem, 4vw, 3rem);
++  letter-spacing: -0.04em;
++}
++.send:hover {
++  text-decoration: underline;
++  text-underline-offset: 6px;
++  text-decoration-thickness: 1px;
++}
++.send:disabled {
++  opacity: 0.5;
++  cursor: progress;
++}
++
++.pill {
++  display: inline-block;
++  margin-top: 1rem;
++  background: rgba(241, 241, 241, 0.1);
++  color: #f1f1f1;
++  border: 0;
++  border-radius: 5px;
++  padding: 8px 10px;
++  cursor: pointer;
++  font-family: "jet", monospace;
++  font-size: 0.7rem;
++  text-transform: uppercase;
++}
++.pill:hover {
++  background: rgba(241, 241, 241, 0.18);
++}
++
++.done h3 {
++  margin: 3rem 0 1rem;
++  font-family: "mon", sans-serif;
++  font-weight: 500;
++  font-size: clamp(2.5rem, 6vw, 5rem);
++  line-height: 0.95;
++  letter-spacing: -0.045em;
++}
++.done p {
++  margin: 0;
++  color: #8c8c8c;
++  font-family: "jet", monospace;
++  font-size: 0.72rem;
++  text-transform: uppercase;
++}
++
++/* ---------- Email tab ---------- */
++.emailPane {
++  display: grid;
++  gap: 2.5rem;
++  padding: 2.5rem 0;
++}
++.emailPane > div {
++  display: grid;
++  justify-items: start;
++  gap: 0.4rem;
++}
++.big {
++  font-family: "mon", sans-serif;
++  font-size: clamp(1.6rem, 4vw, 3rem);
++  letter-spacing: -0.035em;
++  overflow-wrap: anywhere;
++}
++
++@media (prefers-reduced-motion: reduce) {
++  .sheet,
++  .scrim {
++    transition-duration: 1ms;
++  }
++}
+diff --git a/components/Home/HomeGallery.tsx b/components/Home/HomeGallery.tsx
+new file mode 100644
+index 0000000..45eb368
+--- /dev/null
++++ b/components/Home/HomeGallery.tsx
+@@ -0,0 +1,178 @@
++"use client";
++
++import Image from "next/image";
++import Link from "next/link";
++import { useEffect, useRef } from "react";
++import type { ProjectInfo } from "@/app/data";
++import styles from "./home.module.css";
++
++type Tile = { project: ProjectInfo; src: string };
++
++/**
++ * Endless horizontal strip of project images. Drag, scroll or use the arrow
++ * keys; it glides with momentum and loops by keeping the view inside the
++ * middle of three identical copies.
++ */
++export default function HomeGallery({ projects }: { projects: ProjectInfo[] }) {
++  const wrapRef = useRef<HTMLDivElement>(null);
++  const stripRef = useRef<HTMLDivElement>(null);
++
++  // Interleave every project's images so the strip reads like an archive.
++  const tiles: Tile[] = [0, 1, 2].flatMap((i) =>
++    projects.filter((p) => p.images[i]).map((p) => ({ project: p, src: p.images[i].src })),
++  );
++
++  useEffect(() => {
++    const wrap = wrapRef.current;
++    const strip = stripRef.current;
++    if (!wrap || !strip) return;
++
++    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
++    let setW = strip.scrollWidth / 3;
++    let x = -setW;
++    let target = -setW;
++    let down = false;
++    let startX = 0;
++    let startT = 0;
++    let lastX = 0;
++    let vel = 0;
++    let moved = 0;
++    let raf = 0;
++
++    const ro = new ResizeObserver(() => {
++      const ratio = (x % setW) / setW || 0;
++      setW = strip.scrollWidth / 3;
++      x = target = -setW + ratio * setW;
++    });
++    ro.observe(strip);
++
++    const onDown = (e: PointerEvent) => {
++      down = true;
++      moved = 0;
++      startX = lastX = e.clientX;
++      startT = target;
++      vel = 0;
++      wrap.dataset.dragging = "true";
++    };
++    const onMove = (e: PointerEvent) => {
++      if (!down) return;
++      const dx = e.clientX - startX;
++      moved = Math.max(moved, Math.abs(dx));
++      vel = e.clientX - lastX;
++      lastX = e.clientX;
++      target = startT + dx * 1.2;
++    };
++    const onUp = () => {
++      if (!down) return;
++      down = false;
++      wrap.dataset.dragging = "false";
++      target += vel * 14;
++    };
++    const onWheel = (e: WheelEvent) => {
++      e.preventDefault();
++      target -= (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * 1.1;
++    };
++    // A drag should never count as a click on a tile.
++    const onClick = (e: MouseEvent) => {
++      if (moved > 6) {
++        e.preventDefault();
++        e.stopPropagation();
++      }
++    };
++    const onKey = (e: KeyboardEvent) => {
++      const t = e.target as HTMLElement;
++      if (t.closest("input, textarea, [role='dialog']")) return;
++      if (e.key === "ArrowRight") target -= 320;
++      if (e.key === "ArrowLeft") target += 320;
++    };
++
++    wrap.addEventListener("pointerdown", onDown);
++    window.addEventListener("pointermove", onMove);
++    window.addEventListener("pointerup", onUp);
++    window.addEventListener("pointercancel", onUp);
++    wrap.addEventListener("wheel", onWheel, { passive: false });
++    wrap.addEventListener("click", onClick, true);
++    window.addEventListener("keydown", onKey);
++
++    const imgs = [...strip.querySelectorAll<HTMLElement>("[data-parallax]")];
++    const loop = () => {
++      x += (target - x) * (reduced ? 1 : 0.085);
++      if (x > 0) {
++        x -= setW;
++        target -= setW;
++      }
++      if (x < -2 * setW) {
++        x += setW;
++        target += setW;
++      }
++      strip.style.transform = `translate3d(${x}px, 0, 0)`;
++
++      if (!reduced) {
++        const vw = window.innerWidth;
++        for (const img of imgs) {
++          const r = img.parentElement!.getBoundingClientRect();
++          if (r.right < 0 || r.left > vw) continue;
++          const c = (r.left + r.width / 2 - vw / 2) / vw;
++          img.style.transform = `translate3d(${c * -8}%, 0, 0)`;
++        }
++      }
++      raf = requestAnimationFrame(loop);
++    };
++    raf = requestAnimationFrame(loop);
++
++    return () => {
++      cancelAnimationFrame(raf);
++      ro.disconnect();
++      wrap.removeEventListener("pointerdown", onDown);
++      window.removeEventListener("pointermove", onMove);
++      window.removeEventListener("pointerup", onUp);
++      window.removeEventListener("pointercancel", onUp);
++      wrap.removeEventListener("wheel", onWheel);
++      wrap.removeEventListener("click", onClick, true);
++      window.removeEventListener("keydown", onKey);
++    };
++  }, []);
++
++  return (
++    <div
++      ref={wrapRef}
++      className={styles.stripWrap}
++      data-dragging="false"
++      data-lenis-prevent
++      aria-label="Selected work"
++      role="region"
++    >
++      <div ref={stripRef} className={styles.strip}>
++        {[0, 1, 2].map((copy) =>
++          tiles.map((t, i) => (
++            <Link
++              key={`${copy}-${i}`}
++              href={`/work/${t.project.slug}`}
++              data-vt="true"
++              className={styles.tile}
++              draggable={false}
++              aria-hidden={copy !== 1 || undefined}
++              tabIndex={copy !== 1 ? -1 : undefined}
++            >
++              <span className={styles.label}>
++                <span>{t.project.title}</span>
++                <span>{t.project.year}</span>
++              </span>
++              <span className={styles.frame}>
++                <Image
++                  src={t.src}
++                  alt={copy === 1 ? t.project.title : ""}
++                  fill
++                  sizes="(max-width: 600px) 76vw, 380px"
++                  draggable={false}
++                  data-parallax
++                  priority={copy === 1 && i < 4}
++                />
++              </span>
++            </Link>
++          )),
++        )}
++      </div>
++    </div>
++  );
++}
+diff --git a/components/Home/home.module.css b/components/Home/home.module.css
+new file mode 100644
+index 0000000..3c65485
+--- /dev/null
++++ b/components/Home/home.module.css
+@@ -0,0 +1,133 @@
++.home {
++  min-height: 100vh;
++  min-height: 100dvh;
++  display: grid;
++  grid-template-rows: 1fr auto;
++  row-gap: 2.5rem;
++  padding-top: calc(64px + 1.5rem);
++  padding-bottom: 2rem;
++}
++
++/* ---------- Strip ---------- */
++.stripWrap {
++  position: relative;
++  overflow: hidden;
++  display: flex;
++  align-items: center;
++  cursor: grab;
++  touch-action: pan-y;
++  user-select: none;
++  -webkit-user-select: none;
++}
++.stripWrap[data-dragging="true"] {
++  cursor: grabbing;
++}
++
++.strip {
++  display: flex;
++  gap: 1.5rem;
++  padding-block: 0.5rem;
++  will-change: transform;
++}
++
++.tile {
++  flex: 0 0 auto;
++  width: clamp(240px, min(23vw, 50vh), 380px);
++  display: grid;
++  gap: 0.75rem;
++  -webkit-user-drag: none;
++}
++
++.label {
++  display: flex;
++  justify-content: space-between;
++  font-family: "jet", sans-serif;
++  font-size: 0.68rem;
++  line-height: 1.3;
++  text-transform: uppercase;
++  letter-spacing: -0.02em;
++  color: #171717;
++}
++.label span:last-child {
++  color: #777;
++}
++
++.frame {
++  position: relative;
++  display: block;
++  aspect-ratio: 3 / 4;
++  overflow: hidden;
++  background-color: #dedede;
++}
++.frame img {
++  left: -10% !important;
++  width: 120% !important;
++  max-width: none;
++  object-fit: cover;
++  pointer-events: none;
++  transition: filter 0.5s cubic-bezier(0.65, 0.05, 0, 1);
++}
++
++@media (hover: hover) {
++  .strip:has(.tile:hover) .tile:not(:hover) .frame img {
++    filter: grayscale(1) opacity(0.55);
++  }
++}
++
++.tile:focus-visible {
++  outline: 1.5px solid #171717;
++  outline-offset: 4px;
++}
++
++@media (max-width: 600px) {
++  .tile {
++    width: 76vw;
++  }
++  .strip {
++    gap: 1rem;
++  }
++}
++
++/* ---------- Intro ---------- */
++.foot {
++  display: grid;
++  grid-template-columns: minmax(0, 1fr) auto;
++  align-items: end;
++  gap: 2rem;
++  padding: 0 2rem;
++}
++.foot p {
++  margin: 0;
++  font-family: "jet", sans-serif;
++  font-size: 0.75rem;
++  line-height: 1.45;
++  text-transform: uppercase;
++  letter-spacing: -0.02em;
++}
++.intro {
++  max-width: 58ch;
++  color: #171717;
++}
++.intro span {
++  color: #777;
++}
++.hint {
++  display: flex;
++  align-items: center;
++  gap: 0.6rem;
++  color: #545454;
++}
++.hint i {
++  display: block;
++  width: 28px;
++  height: 1px;
++  background: currentColor;
++}
++
++@media (max-width: 600px) {
++  .foot {
++    grid-template-columns: 1fr;
++    gap: 1.25rem;
++    padding: 0 1rem;
++  }
++}
+diff --git a/components/Project/Project.tsx b/components/Project/Project.tsx
+deleted file mode 100644
+index 966169d..0000000
+--- a/components/Project/Project.tsx
++++ /dev/null
+@@ -1,134 +0,0 @@
+-"use client";
+-
+-import React from "react";
+-import { AnimatePresence, motion } from "framer-motion";
+-import styles from "./project.module.css";
+-import ScrambleSimple from "@/utils/ScrambleSimple/ScrambleSimple";
+-import Image from "next/image";
+-import { ScrambleLink } from "@/utils";
+-
+-interface projectProps {
+-  id: number;
+-  title: string;
+-  category: string;
+-  client: string;
+-  location: string;
+-  year: string;
+-  description: string;
+-  images: string[];
+-  preview: string;
+-  isOpen: boolean;
+-  hasActive: boolean;
+-  onToggle: (id: number) => void;
+-}
+-
+-const Project = ({
+-  id,
+-  title,
+-  category,
+-  client,
+-  year,
+-  description,
+-  location,
+-  preview,
+-  isOpen,
+-  images,
+-  hasActive,
+-  onToggle,
+-}: projectProps) => {
+-  const contentTransition = {
+-    duration: 0.8,
+-    ease: [0.65, 0.05, 0, 1] as const,
+-  };
+-
+-  const imageReveal = {
+-    hidden: { y: 28, opacity: 0, clipPath: "polygon(0 0, 100% 0, 100% 8%, 0 0)" },
+-    visible: (delay = 0) => ({
+-      y: 0,
+-      opacity: 1,
+-      clipPath: "polygon(0 0, 100% 0, 100% 100%, 0 100%)",
+-      transition: {
+-        duration: 0.75,
+-        delay,
+-        ease: [0.65, 0.05, 0, 1] as const,
+-      },
+-    }),
+-  };
+-
+-  const handleToggle = () => {
+-    onToggle(id);
+-  };
+-
+-  return (
+-    <div className={styles.container}>
+-      <div
+-        className={`${styles.gridInfo} ${isOpen ? styles.gridInfoActive : ""} ${
+-          hasActive && !isOpen ? styles.gridInfoDimmed : ""
+-        }`}
+-        onClick={handleToggle}
+-        role="button"
+-        tabIndex={0}
+-        aria-expanded={isOpen}
+-        onKeyDown={(event) => {
+-          if (event.key === "Enter" || event.key === " ") {
+-            event.preventDefault();
+-            handleToggle();
+-          }
+-        }}
+-      >
+-        <ScrambleSimple label={title} />
+-        <ScrambleSimple label={category} />
+-        <ScrambleSimple label={client} />
+-        <ScrambleSimple label={location} />
+-        <ScrambleSimple label={year} />
+-      </div>
+-
+-      <AnimatePresence initial={false}>
+-        {isOpen && (
+-          <motion.div
+-            className={styles.contentData}
+-            initial={{
+-              height: 0,
+-              opacity: 0,
+-              clipPath: "polygon(0 0, 100% 0, 100% 4%, 0 0)",
+-            }}
+-            animate={{
+-              height: "auto",
+-              opacity: 1,
+-              clipPath: "polygon(0 0, 100% 0, 100% 100%, 0 100%)",
+-            }}
+-            exit={{
+-              height: 0,
+-              opacity: 0,
+-              clipPath: "polygon(0 0, 100% 0, 100% 4%, 0 0)",
+-            }}
+-            transition={contentTransition}
+-          >
+-            <h1>{description}</h1>
+-
+-            <div className={styles.btn}>
+-              <ScrambleLink label="Live site" href={preview} />
+-            </div>
+-
+-            <div className={styles.imageGallery}>
+-              {images.map((image, index) => (
+-                <motion.div
+-                  className={styles.wrapper}
+-                  variants={imageReveal}
+-                  initial="hidden"
+-                  animate="visible"
+-                  custom={0.12 + index * 0.08}
+-                  key={image}
+-                >
+-                  <Image src={image} alt={title} fill sizes="33vw" />
+-                </motion.div>
+-              ))}
+-            </div>
+-          </motion.div>
+-        )}
+-      </AnimatePresence>
+-    </div>
+-  );
+-};
+-
+-export default Project;
+diff --git a/components/Project/project.module.css b/components/Project/project.module.css
+deleted file mode 100644
+index 88c108b..0000000
+--- a/components/Project/project.module.css
++++ /dev/null
+@@ -1,155 +0,0 @@
+-/* Project Section */
+-.projects {
+-  width: 100%;
+-  height: 100%;
+-  display: flex;
+-  flex-direction: column;
+-  padding: 10rem 0;
+-}
+-
+-.gridInfo {
+-  display: grid;
+-  grid-template-columns: repeat(5, 1fr);
+-  transition: 0.5s cubic-bezier(0.65, 0.05, 0, 1);
+-  border-top: 1px solid transparent;
+-  border-bottom: 1px solid transparent;
+-  padding: 0.5rem 0;
+-  cursor: pointer;
+-}
+-
+-.gridInfoActive {
+-  border-top: 1px solid #000;
+-  border-bottom: 1px solid #000;
+-}
+-
+-.gridInfo h2 {
+-  color: #000;
+-  font-family: "jet", sans-serif;
+-  text-transform: uppercase;
+-  font-size: 0.8rem;
+-  letter-spacing: -0.05rem;
+-  line-height: 1;
+-  transition: 0.5s all cubic-bezier(0.65, 0.05, 0, 1);
+-  width: fit-content;
+-}
+-
+-.gridInfo h2:nth-child(5) {
+-  width: 100%;
+-  text-align: right;
+-}
+-
+-.gridInfo:hover h2 {
+-  color: #111;
+-}
+-
+-.gridInfo:hover {
+-  border-top: 1px solid #0000007d;
+-  border-bottom: 1px solid #0000007d;
+-}
+-
+-.gridInfoActive h2 {
+-  color: #000;
+-}
+-
+-.gridInfoDimmed h2 {
+-  color: #8a8a8a;
+-}
+-
+-.gridInfoDimmed:hover h2 {
+-  color: #000;
+-}
+-
+-/*  */
+-.contentData {
+-  display: flex;
+-  flex-direction: column;
+-  align-items: flex-start;
+-  gap: 1rem;
+-  overflow: hidden;
+-}
+-
+-.contentData h1 {
+-  font-family: "saans", sans-serif;
+-  font-weight: 500;
+-  font-size: 1.25rem;
+-  width: 60%;
+-  padding-top: 1.5rem;
+-}
+-
+-@media (max-width: 1024px) {
+-  .contentData h1 {
+-    width: 60%;
+-    font-size: 0.9rem;
+-  }
+-}
+-
+-/* Buttons */
+-.btn {
+-  background-color: #000;
+-  display: flex;
+-  align-items: center;
+-  justify-content: center;
+-  gap: 6px;
+-  padding: 8px 10px;
+-  border-radius: 5px;
+-  cursor: pointer;
+-  margin-bottom: 1.5rem;
+-}
+-
+-.btn h2 {
+-  color: #f1f1f1;
+-  font-family: "jet", sans-serif;
+-  font-size: 0.6rem;
+-  text-transform: uppercase;
+-  letter-spacing: -0.045rem;
+-  /* font-weight: 600; */
+-}
+-
+-/* Hide desktop version on mobile */
+-@media (max-width: 600px) {
+-  .archive {
+-    display: none;
+-  }
+-}
+-
+-/*  */
+-.imageGallery {
+-  width: 100%;
+-  display: flex;
+-  gap: 1rem;
+-  overflow-x: auto;
+-  padding-bottom: 1rem;
+-  animation: none;
+-  transition: none;
+-}
+-
+-.imageGallery .wrapper {
+-  flex: 0 0 min(400px, calc((100vw - 6rem) / 3));
+-  width: min(400px, calc((100vw - 6rem) / 3));
+-  height: 250px;
+-  position: relative;
+-  overflow: hidden;
+-  background-color: #111;
+-  border-radius: 8px;
+-  animation: none;
+-  transition: none;
+-  transform: none;
+-}
+-
+-.imageGallery .wrapper img {
+-  width: 100%;
+-  height: 100%;
+-  object-fit: contain;
+-  object-position: center;
+-  animation: none !important;
+-  transition: none !important;
+-  transform: none !important;
+-}
+-
+-@media (max-width: 900px) {
+-  .imageGallery .wrapper {
+-    flex-basis: min(340px, 85vw);
+-    width: min(340px, 85vw);
+-    height: 214px;
+-  }
+-}
+diff --git a/components/index.ts b/components/index.ts
+index 0a04436..c477951 100644
+--- a/components/index.ts
++++ b/components/index.ts
+@@ -1,13 +1,9 @@
+-import Project from "./Project/Project";
+-import ArchiveMobile from "./ArchiveMobile/Archive";
+ import LatestProjectModal from "./LatestProjectModal";
+ import Popup from "./Popup/Popup";
+ import BlurText from "./BlurText";
+ import ViewTransitionHandler from "./ViewTransitionHandler";
+ 
+ export {
+-  Project,
+-  ArchiveMobile,
+   LatestProjectModal,
+   Popup,
+   BlurText,
+diff --git a/components/layouts/Header/Header.tsx b/components/layouts/Header/Header.tsx
+index ede510e..df56e61 100644
+--- a/components/layouts/Header/Header.tsx
++++ b/components/layouts/Header/Header.tsx
+@@ -1,71 +1,102 @@
+ "use client";
+ 
+-import { useState, useEffect } from "react";
++import { useEffect, useRef, useState } from "react";
+ import { usePathname } from "next/navigation";
+-import styles from "./header.module.css";
+-import {
+-  AnimatePresence,
+-  motion,
+-  useScroll,
+-  useTransform,
+-} from "framer-motion";
++import { AnimatePresence, motion } from "framer-motion";
+ import ScrambleSimple from "@/utils/ScrambleSimple/ScrambleSimple";
+ import { ScrambleLink } from "@/utils";
+-import Link from "next/link";
+ import LatestProjectModal from "@/components/LatestProjectModal";
+ import ModalMobile from "@/components/screen/Modal/ModalMobile";
+-import BlurText from "@/components/BlurText";
++import { useContact } from "@/components/Contact/ContactProvider";
++import { site } from "@/app/data";
++import LocalTime from "./LocalTime";
++import styles from "./header.module.css";
+ 
+-//
++const EASE = [0.65, 0.05, 0, 1] as const;
+ 
+-const Header = () => {
+-  const [isSocialsOpen, setIsSocialsOpen] = useState(false);
+-  const [isLatestProjectModalOpen, setIsLatestProjectModalOpen] =
+-    useState(false);
+-  const [latestModalVariant, setLatestModalVariant] = useState<
+-    "mobile" | "desktop"
+-  >("desktop");
+-  const scrollY = useScroll().scrollY;
+-  const headerY = useTransform(scrollY, [0, 200], [0, -100]);
++const dropMotion = {
++  initial: { clipPath: "inset(0% 0% 100% 0% round 10px)", opacity: 0 },
++  animate: { clipPath: "inset(0% 0% 0% 0% round 10px)", opacity: 1 },
++  exit: { clipPath: "inset(0% 0% 100% 0% round 10px)", opacity: 0 },
++  transition: { duration: 0.6, ease: EASE },
++};
+ 
+-  useEffect(() => {
+-    const main = document.querySelector("main");
+-    if (main) {
+-      if (isLatestProjectModalOpen) {
+-        main.style.filter = "blur(8px)";
+-        main.style.pointerEvents = "none";
+-      } else {
+-        main.style.filter = "blur(0px)";
+-        main.style.pointerEvents = "auto";
+-      }
+-    }
+-  }, [isLatestProjectModalOpen]);
++type Drop = "socials" | "menu" | null;
+ 
++const Header = () => {
+   const pathname = usePathname();
++  const contact = useContact();
++  const [drop, setDrop] = useState<Drop>(null);
++  const [latestOpen, setLatestOpen] = useState(false);
++  const [latestVariant, setLatestVariant] = useState<"mobile" | "desktop">("desktop");
++  const [hidden, setHidden] = useState(false);
++  const headerRef = useRef<HTMLElement>(null);
+ 
+-  // Close the modal whenever the route changes (e.g., navigating to /latest)
++  // Hide on scroll down, show again as soon as the visitor scrolls up.
+   useEffect(() => {
+-    if (!pathname) return;
+-    const id = window.setTimeout(() => setIsLatestProjectModalOpen(false), 0);
++    let lastY = window.scrollY;
++    const onScroll = () => {
++      const y = window.scrollY;
++      setHidden(y > 120 && y > lastY);
++      lastY = y;
++    };
++    window.addEventListener("scroll", onScroll, { passive: true });
++    return () => window.removeEventListener("scroll", onScroll);
++  }, []);
++
++  // Close dropdowns and the modal on route change.
++  useEffect(() => {
++    const id = window.setTimeout(() => {
++      setDrop(null);
++      setLatestOpen(false);
++      setHidden(false);
++    }, 0);
+     return () => window.clearTimeout(id);
+   }, [pathname]);
+ 
+-  const handleSocialsToggle = () => {
+-    setIsSocialsOpen((prev) => !prev);
++  // Click outside or Escape closes the open dropdown.
++  useEffect(() => {
++    if (!drop) return;
++    const onDown = (e: PointerEvent) => {
++      if (!headerRef.current?.contains(e.target as Node)) setDrop(null);
++    };
++    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setDrop(null);
++    window.addEventListener("pointerdown", onDown);
++    window.addEventListener("keydown", onKey);
++    return () => {
++      window.removeEventListener("pointerdown", onDown);
++      window.removeEventListener("keydown", onKey);
++    };
++  }, [drop]);
++
++  // Blur the page behind the Latest Project modal, as before.
++  useEffect(() => {
++    const main = document.querySelector("main");
++    if (!main) return;
++    main.style.filter = latestOpen ? "blur(8px)" : "";
++    main.style.pointerEvents = latestOpen ? "none" : "";
++  }, [latestOpen]);
++
++  const openLatest = () => {
++    setDrop(null);
++    setLatestVariant(window.innerWidth <= 1024 ? "mobile" : "desktop");
++    setLatestOpen(true);
+   };
+ 
+-  const handleLatestProjectOpen = () => {
+-    const isTabletOrMobile = window.innerWidth <= 1024;
+-    setLatestModalVariant(isTabletOrMobile ? "mobile" : "desktop");
+-    setIsLatestProjectModalOpen(true);
++  const openContact = () => {
++    setDrop(null);
++    contact.open("project");
+   };
+ 
+-  // Conditions
++  const toggle = (d: Exclude<Drop, null>) => setDrop((cur) => (cur === d ? null : d));
+ 
+   return (
+     <>
+-      <motion.header style={{ y: headerY }} className={styles.header}>
+-        {/* LOGO */}
++      <header
++        ref={headerRef}
++        className={styles.header}
++        data-hidden={hidden && !drop}
++      >
+         <div className={styles.logo}>
+           <ScrambleLink
+             data-vt="true"
+@@ -74,123 +105,113 @@ const Header = () => {
+             href="/"
+             label="MOHSSINE"
+           />
++          <span className={styles.role}>Designer &amp; developer</span>
+         </div>
+ 
+-        {/* NAV BUTTONS */}
+-        <nav className={styles.nav}>
+-          {/* latest project */}
+-          <div className={styles.latest}>
+-            <motion.button
+-              className={`${styles.btn} ${
+-                isLatestProjectModalOpen ? styles.btnActive : ""
+-              }`}
+-              onClick={handleLatestProjectOpen}
+-              whileTap={{ scale: 0.94, y: 1 }}
+-              transition={{ duration: 0.25, ease: [0.65, 0.05, 0, 1] }}
++        <p className={styles.status}>
++          <span className={styles.avail}>
++            <span className={styles.dot} aria-hidden="true" />
++            Available for work
++          </span>
++          <LocalTime />
++        </p>
++
++        <nav className={styles.nav} aria-label="Main">
++          <button type="button" className={`${styles.btn} ${styles.hideSm}`} onClick={openLatest}>
++            <ScrambleSimple label="Latest project" />
++          </button>
++
++          <div className={`${styles.drop} ${styles.hideSm}`}>
++            <button
+               type="button"
++              className={`${styles.btn} ${drop === "socials" ? styles.btnActive : ""}`}
++              aria-expanded={drop === "socials"}
++              aria-controls="header-socials"
++              onClick={() => toggle("socials")}
+             >
+-              <ScrambleSimple label="Latest Project" />
+-            </motion.button>
+-          </div>
+-          {/* Let's talk */}
+-          <div className={styles.talk}>
+-            <button className={styles.btn}>
+-              <ScrambleLink
+-                data-vt="true"
+-                view-transition-name="lets-talk"
+-                href="/contact"
+-                label="Let's talk"
+-              />
++              <ScrambleSimple label="Socials" />
++              <span className={styles.plus} aria-hidden="true" />
+             </button>
++            <AnimatePresence>
++              {drop === "socials" && (
++                <motion.ul id="header-socials" className={styles.dropList} {...dropMotion}>
++                  {site.socials.map((s) => (
++                    <li key={s.label}>
++                      <a href={s.href} target="_blank" rel="noopener noreferrer">
++                        {s.label}
++                        <span className={styles.tag}>{s.tag}</span>
++                      </a>
++                    </li>
++                  ))}
++                </motion.ul>
++              )}
++            </AnimatePresence>
+           </div>
+-          {/* Socials */}
+-          <div className={styles.socials}>
++
++          <button
++            type="button"
++            className={`${styles.btn} ${styles.btnPrimary}`}
++            aria-haspopup="dialog"
++            onClick={openContact}
++          >
++            <ScrambleSimple label="Let's talk" />
++          </button>
++
++          <div className={`${styles.drop} ${styles.showSm}`}>
+             <button
+-              className={`${styles.btn} ${isSocialsOpen ? styles.btnActive : ""}`}
+-              onClick={handleSocialsToggle}
+-              aria-expanded={isSocialsOpen}
+-              aria-haspopup="menu"
+               type="button"
++              className={`${styles.btn} ${drop === "menu" ? styles.btnActive : ""}`}
++              aria-expanded={drop === "menu"}
++              aria-controls="header-menu"
++              onClick={() => toggle("menu")}
+             >
+-              <ScrambleSimple label="Socials Network" />
++              <ScrambleSimple label="Menu" />
++              <span className={styles.plus} aria-hidden="true" />
+             </button>
+-
+-            {/* overlay */}
+-            <AnimatePresence initial={false}>
+-              {isSocialsOpen && (
+-                <motion.div
+-                  className={styles.btnOverlay}
+-                  initial={{
+-                    clipPath: "polygon(0 0, 100% 0, 100% 9%, 0 0)",
+-                    scale: 0.95,
+-                    opacity: 0,
+-                  }}
+-                  animate={{
+-                    clipPath: "polygon(2% 0%, 100% 0%, 98% 100%, 0% 100%)",
+-                    scale: 1,
+-                    opacity: 1,
+-                  }}
+-                  exit={{
+-                    clipPath: "polygon(0 0, 100% 0, 100% 9%, 0 0)",
+-                    scale: 0.95,
+-                    opacity: 0,
+-                  }}
+-                  transition={{ duration: 0.8, ease: [0.65, 0.05, 0, 1] }}
+-                >
+-                  <ul>
+-                    <li>
+-                      <Link href="/">
+-                        <BlurText
+-                          text="Instagram"
+-                          delay={80}
+-                          stepDuration={0.5}
+-                          animateBy="words"
+-                          direction="bottom"
+-                        />
+-                      </Link>
+-                    </li>
+-                    <li>
+-                      <div className="overflow-hidden">
+-                        <Link href="/">
+-                          <BlurText
+-                            text="Twitter"
+-                            delay={80}
+-                            stepDuration={0.5}
+-                            animateBy="words"
+-                            direction="bottom"
+-                          />
+-                        </Link>
+-                      </div>
+-                    </li>
+-                    <li>
+-                      <div className="overflow-hidden">
+-                        <Link href="/">
+-                          <BlurText
+-                            text="Github"
+-                            delay={80}
+-                            stepDuration={0.5}
+-                            animateBy="words"
+-                            direction="bottom"
+-                          />
+-                        </Link>
+-                      </div>
++            <AnimatePresence>
++              {drop === "menu" && (
++                <motion.ul id="header-menu" className={styles.dropList} {...dropMotion}>
++                  <li>
++                    <button type="button" onClick={openLatest}>
++                      Latest project
++                    </button>
++                  </li>
++                  <li>
++                    <a href="/" data-vt="true">
++                      All work
++                    </a>
++                  </li>
++                  <li>
++                    <hr />
++                  </li>
++                  {site.socials.map((s) => (
++                    <li key={s.label}>
++                      <a href={s.href} target="_blank" rel="noopener noreferrer">
++                        {s.label}
++                      </a>
+                     </li>
+-                  </ul>
+-                </motion.div>
++                  ))}
++                  <li>
++                    <hr />
++                  </li>
++                  <li className={styles.meta}>
++                    <span>Available for work</span>
++                    <LocalTime />
++                  </li>
++                </motion.ul>
+               )}
+             </AnimatePresence>
+           </div>
+         </nav>
+-      </motion.header>
++      </header>
+ 
+-      {/* Latest Project Modal */}
+       <ModalMobile
+-        isOpen={isLatestProjectModalOpen && latestModalVariant === "mobile"}
+-        onClose={() => setIsLatestProjectModalOpen(false)}
++        isOpen={latestOpen && latestVariant === "mobile"}
++        onClose={() => setLatestOpen(false)}
+       />
+       <LatestProjectModal
+-        isOpen={isLatestProjectModalOpen && latestModalVariant === "desktop"}
+-        onClose={() => setIsLatestProjectModalOpen(false)}
++        isOpen={latestOpen && latestVariant === "desktop"}
++        onClose={() => setLatestOpen(false)}
+       />
+     </>
+   );
+diff --git a/components/layouts/Header/LocalTime.tsx b/components/layouts/Header/LocalTime.tsx
+new file mode 100644
+index 0000000..b9caa0d
+--- /dev/null
++++ b/components/layouts/Header/LocalTime.tsx
+@@ -0,0 +1,24 @@
++"use client";
++
++import { useEffect, useState } from "react";
++
++const format = () =>
++  new Intl.DateTimeFormat("en-GB", {
++    hour: "2-digit",
++    minute: "2-digit",
++    timeZone: "Africa/Casablanca",
++  }).format(new Date());
++
++/** Live time in Rabat, so international visitors see the time difference at a glance. */
++export default function LocalTime() {
++  const [time, setTime] = useState<string | null>(null);
++  useEffect(() => {
++    const tick = () => setTime(format());
++    tick();
++    const id = setInterval(tick, 15_000);
++    return () => clearInterval(id);
++  }, []);
++  return (
++    <span style={{ fontVariantNumeric: "tabular-nums" }}>Rabat {time ?? "--:--"}</span>
++  );
++}
+diff --git a/components/layouts/Header/header.module.css b/components/layouts/Header/header.module.css
+index 68a9099..2a7f985 100644
+--- a/components/layouts/Header/header.module.css
++++ b/components/layouts/Header/header.module.css
+@@ -3,88 +3,234 @@
+   top: 0;
+   left: 0;
+   width: 100%;
+-  height: 60px;
+-  display: flex;
++  height: 64px;
++  display: grid;
++  grid-template-columns: 1fr auto 1fr;
+   align-items: center;
+-  justify-content: space-between;
++  gap: 1rem;
+   padding: 0 2rem;
+   z-index: 1000;
++  transition: transform 0.6s cubic-bezier(0.65, 0.05, 0, 1);
++}
++.header[data-hidden="true"] {
++  transform: translateY(-100%);
++}
++
++@media (max-width: 600px) {
++  .header {
++    padding: 0 1rem;
++  }
+ }
+ 
++/* ---------- Logo ---------- */
++.logo {
++  justify-self: start;
++  display: grid;
++  line-height: 1.1;
++}
+ .logo .h1 {
+   font-family: "mon", sans-serif;
+   letter-spacing: -0.025rem;
+   font-size: 1rem;
+   font-weight: 600;
+ }
++.role {
++  font-family: "jet", sans-serif;
++  font-size: 0.68rem;
++  text-transform: uppercase;
++  letter-spacing: -0.02em;
++  color: #777;
++}
+ 
+-.nav {
++/* ---------- Status ---------- */
++.status {
+   display: flex;
+   align-items: center;
+-  gap: 1rem;
++  gap: 0.9rem;
++  margin: 0;
++  white-space: nowrap;
++  font-family: "jet", sans-serif;
++  font-size: 0.68rem;
++  text-transform: uppercase;
++  letter-spacing: -0.02em;
++  color: #545454;
++}
++.avail {
++  display: flex;
++  align-items: center;
++  gap: 0.45rem;
++}
++.dot {
++  width: 6px;
++  height: 6px;
++  border-radius: 50%;
++  background: #2f9e44;
++  animation: pulse 2.4s infinite;
++}
++@keyframes pulse {
++  0% {
++    box-shadow: 0 0 0 0 rgba(47, 158, 68, 0.5);
++  }
++  70% {
++    box-shadow: 0 0 0 6px rgba(47, 158, 68, 0);
++  }
++  100% {
++    box-shadow: 0 0 0 0 rgba(47, 158, 68, 0);
++  }
+ }
+ 
+-/* Buttons */
+-.socials {
+-  position: relative;
++/* ---------- Buttons ---------- */
++.nav {
++  justify-self: end;
++  display: flex;
++  align-items: center;
++  gap: 0.5rem;
+ }
+ 
+ .btn {
+-  background-color: #e6e6e680;
+-  display: flex;
++  display: inline-flex;
+   align-items: center;
+-  justify-content: center;
+   gap: 6px;
++  background-color: #e6e6e680;
++  border: 0;
+   padding: 8px 10px;
+   border-radius: 5px;
+   cursor: pointer;
+-  transition: background-color 0.3s cubic-bezier(0.65, 0.05, 0, 1);
++  color: #171717;
++  transition:
++    background-color 0.3s cubic-bezier(0.65, 0.05, 0, 1),
++    color 0.3s cubic-bezier(0.65, 0.05, 0, 1);
+ }
+-
+ .btn:hover {
+   background-color: #dcd9d9;
+ }
+-
+-.btnActive {
+-  background-color: rgba(1, 1, 1, 0.4);
+-}
+-
+ .btn h2 {
+-  color: #171717;
++  color: inherit;
+   font-family: "jet", sans-serif;
+   font-size: 0.7rem;
++  font-weight: 400;
+   text-transform: uppercase;
+   letter-spacing: -0.045rem;
+ }
+-
+-.btnActive h2 {
++.btnActive,
++.btnActive:hover {
++  background-color: rgba(1, 1, 1, 0.4);
++  color: #f1f1f1;
++}
++.btnPrimary {
++  background-color: #171717;
+   color: #f1f1f1;
+ }
++.btnPrimary:hover {
++  background-color: #333;
++}
+ 
+-.btnActive:hover {
+-  background-color: rgba(1, 1, 1, 0.4);
++.plus {
++  position: relative;
++  width: 7px;
++  height: 7px;
++}
++.plus::before,
++.plus::after {
++  content: "";
++  position: absolute;
++  left: 0;
++  top: 3px;
++  width: 7px;
++  height: 1px;
++  background: currentColor;
++  transition: transform 0.4s cubic-bezier(0.65, 0.05, 0, 1);
++}
++.plus::after {
++  transform: rotate(90deg);
++}
++[aria-expanded="true"] .plus::after {
++  transform: rotate(0deg);
+ }
+ 
+-.btnOverlay {
++/* ---------- Dropdowns ---------- */
++.drop {
++  position: relative;
++}
++.dropList {
+   position: absolute;
+-  top: 40;
+   right: 0;
+-  width: 100%;
+-  height: fit-content;
+-  background-color: rgba(1, 1, 1, 0.4);
+-  backdrop-filter: blur(4px);
++  top: calc(100% + 8px);
++  min-width: 200px;
++  margin: 0;
++  padding: 12px 16px;
++  list-style: none;
++  display: grid;
++  gap: 2px;
++  background-color: rgba(23, 23, 23, 0.82);
++  backdrop-filter: blur(8px);
++  -webkit-backdrop-filter: blur(8px);
+   border-radius: 10px;
+-  transition: opacity 0.3s ease;
++  color: #f1f1f1;
++}
++.dropList a,
++.dropList button {
+   display: flex;
+-  align-items: center;
+-  /* justify-content: center; */
+-  padding: 10px 16px;
++  justify-content: space-between;
++  gap: 1rem;
++  width: 100%;
++  padding: 5px 0;
++  background: none;
++  border: 0;
++  cursor: pointer;
++  text-align: left;
++  color: inherit;
++  font-family: "jet", sans-serif;
++  font-size: 0.72rem;
++  text-transform: uppercase;
++  letter-spacing: -0.02em;
++}
++.dropList a:hover,
++.dropList button:hover {
++  opacity: 0.7;
++}
++.tag {
++  opacity: 0.6;
++  font-size: 0.6rem;
++  align-self: center;
++}
++.dropList hr {
++  border: 0;
++  border-top: 1px solid rgba(241, 241, 241, 0.2);
++  margin: 8px 0;
++}
++.meta {
++  display: flex;
++  justify-content: space-between;
++  gap: 1rem;
++  font-family: "jet", sans-serif;
++  font-size: 0.6rem;
++  text-transform: uppercase;
++  opacity: 0.8;
+ }
+ 
+-.btnOverlay a {
+-  color: #f1f1f1;
+-  font-family: "mon", sans-serif;
+-  font-size: 1rem;
+-  /* text-transform: uppercase; */
+-  letter-spacing: -0.015rem;
++/* ---------- Responsive ---------- */
++.showSm {
++  display: none;
++}
++
++@media (max-width: 900px) {
++  .header {
++    grid-template-columns: 1fr auto;
++  }
++  .status {
++    display: none;
++  }
++}
++
++@media (max-width: 600px) {
++  .hideSm {
++    display: none;
++  }
++  .showSm {
++    display: block;
++  }
++  .role {
++    display: none;
++  }
+ }
+diff --git a/components/screen/Header/MobileHeader.tsx b/components/screen/Header/MobileHeader.tsx
+deleted file mode 100644
+index 2147c54..0000000
+--- a/components/screen/Header/MobileHeader.tsx
++++ /dev/null
+@@ -1,177 +0,0 @@
+-"use client";
+-
+-import { useState, useEffect } from "react";
+-import { usePathname } from "next/navigation";
+-import styles from "./header.module.css";
+-import {
+-  motion,
+-  useScroll,
+-  useTransform,
+-} from "framer-motion";
+-import ScrambleSimple from "@/utils/ScrambleSimple/ScrambleSimple";
+-import { ScrambleLink } from "@/utils";
+-import ModalMobile from "@/components/screen/Modal/ModalMobile";
+-
+-//
+-
+-const MobileHeader = () => {
+-  const [isLatestProjectModalOpen, setIsLatestProjectModalOpen] =
+-    useState(false);
+-  const scrollY = useScroll().scrollY;
+-  const headerY = useTransform(scrollY, [0, 200], [0, -100]);
+-
+-  useEffect(() => {
+-    const main = document.querySelector("main");
+-    if (main) {
+-      if (isLatestProjectModalOpen) {
+-        main.style.filter = "blur(8px)";
+-        main.style.pointerEvents = "none";
+-      } else {
+-        main.style.filter = "blur(0px)";
+-        main.style.pointerEvents = "auto";
+-      }
+-    }
+-  }, [isLatestProjectModalOpen]);
+-
+-  const pathname = usePathname();
+-
+-  // Close the modal whenever the route changes (e.g., navigating to /latest)
+-  useEffect(() => {
+-    if (!pathname) return;
+-    const id = window.setTimeout(() => setIsLatestProjectModalOpen(false), 0);
+-    return () => window.clearTimeout(id);
+-  }, [pathname]);
+-
+-  // Conditions
+-
+-  return (
+-    <>
+-      <motion.header style={{ y: headerY }} className={styles.header}>
+-        {/* LOGO */}
+-        <div className={styles.logo}>
+-          <ScrambleLink
+-            data-vt="true"
+-            view-transition-name="logo"
+-            className={styles.h1}
+-            href="/"
+-            label="MOHSSINE"
+-          />
+-        </div>
+-
+-        {/* NAV BUTTONS */}
+-
+-        <nav className={styles.nav}>
+-          {/* latest project */}
+-          <div className={styles.latest}>
+-            <motion.button
+-              className={`${styles.btn} ${
+-                isLatestProjectModalOpen ? styles.btnActive : ""
+-              }`}
+-              onClick={() => setIsLatestProjectModalOpen(true)}
+-              whileTap={{ scale: 0.94, y: 1 }}
+-              transition={{ duration: 0.25, ease: [0.65, 0.05, 0, 1] }}
+-              type="button"
+-            >
+-              <ScrambleSimple label="Latest project" />
+-            </motion.button>
+-          </div>
+-          {/* Let's talk */}
+-          <div className={styles.talk}>
+-            <button className={styles.btn}>
+-              <ScrambleLink
+-                data-vt="true"
+-                view-transition-name="lets-talk"
+-                href="/contact"
+-                label="Let's talk"
+-              />
+-            </button>
+-          </div>
+-          {/* Socials */}
+-          {/* <div className={styles.socials}>
+-            <button
+-              className={`${styles.btn} ${isSocialsOpen ? styles.btnActive : ""}`}
+-              onClick={handleSocialsToggle}
+-              aria-expanded={isSocialsOpen}
+-              aria-haspopup="menu"
+-              type="button"
+-            >
+-              <ScrambleSimple label="Socials Network" />
+-            </button>
+-
+-            <AnimatePresence initial={false}>
+-              {isSocialsOpen && (
+-                <motion.div
+-                  className={styles.btnOverlay}
+-                  initial={{
+-                    clipPath: "polygon(0 0, 100% 0, 100% 0%, 0 0)",
+-                    scale: 0.95,
+-                    opacity: 0,
+-                  }}
+-                  animate={{
+-                    clipPath: "polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)",
+-                    scale: 1,
+-                    opacity: 1,
+-                  }}
+-                  exit={{
+-                    clipPath: "polygon(0 0, 100% 0, 100% 0%, 0 0)",
+-                    scale: 0.95,
+-                    opacity: 0,
+-                  }}
+-                  transition={{ duration: 0.8, ease: [0.65, 0.05, 0, 1] }}
+-                >
+-                  <ul>
+-                    <li>
+-                      <Link href="/">
+-                        <BlurText
+-                          text="Instagram"
+-                          delay={80}
+-                          stepDuration={0.5}
+-                          animateBy="words"
+-                          direction="bottom"
+-                        />
+-                      </Link>
+-                    </li>
+-                    <li>
+-                      <div className="overflow-hidden">
+-                        <Link href="/">
+-                          <BlurText
+-                            text="Twitter"
+-                            delay={80}
+-                            stepDuration={0.5}
+-                            animateBy="words"
+-                            direction="bottom"
+-                          />
+-                        </Link>
+-                      </div>
+-                    </li>
+-                    <li>
+-                      <div className="overflow-hidden">
+-                        <Link href="/">
+-                          <BlurText
+-                            text="Github"
+-                            delay={80}
+-                            stepDuration={0.5}
+-                            animateBy="words"
+-                            direction="bottom"
+-                          />
+-                        </Link>
+-                      </div>
+-                    </li>
+-                  </ul>
+-                </motion.div>
+-              )}
+-            </AnimatePresence>
+-          </div> */}
+-        </nav>
+-      </motion.header>
+-
+-      {/* Latest Project Modal */}
+-      <ModalMobile
+-        isOpen={isLatestProjectModalOpen}
+-        onClose={() => setIsLatestProjectModalOpen(false)}
+-      />
+-    </>
+-  );
+-};
+-
+-export default MobileHeader;
+diff --git a/components/screen/Header/header.module.css b/components/screen/Header/header.module.css
+deleted file mode 100644
+index 1f4f004..0000000
+--- a/components/screen/Header/header.module.css
++++ /dev/null
+@@ -1,110 +0,0 @@
+-.header {
+-  position: fixed;
+-  top: 0;
+-  left: 0;
+-  width: 100%;
+-  height: 60px;
+-  display: flex;
+-  align-items: center;
+-  justify-content: space-between;
+-  padding: 0 1rem;
+-  z-index: 1000;
+-}
+-
+-.logo .h1 {
+-  font-family: "mon", sans-serif;
+-  letter-spacing: -0.025rem;
+-  font-size: 1rem;
+-  font-weight: 600;
+-}
+-
+-@media (max-width: 400px) {
+-  .logo .h1 {
+-    font-size: 0.9rem;
+-  }
+-}
+-
+-.nav {
+-  display: flex;
+-  align-items: center;
+-  gap: 1rem;
+-}
+-
+-/* Buttons */
+-.socials {
+-  position: relative;
+-}
+-
+-.btn {
+-  background-color: #e6e6e680;
+-  display: flex;
+-  align-items: center;
+-  justify-content: center;
+-  gap: 6px;
+-  padding: 8px 10px;
+-  border-radius: 5px;
+-  cursor: pointer;
+-  transition: background-color 0.3s cubic-bezier(0.65, 0.05, 0, 1);
+-}
+-
+-.btn:hover {
+-  background-color: #dcd9d9;
+-}
+-
+-.btnActive {
+-  background-color: rgba(1, 1, 1, 0.4);
+-}
+-
+-.btn h2 {
+-  color: #171717;
+-  font-family: "jet", sans-serif;
+-  font-size: 0.7rem;
+-  text-transform: uppercase;
+-  letter-spacing: -0.045rem;
+-}
+-
+-@media (max-width: 400px) {
+-  .nav {
+-    gap: 0.5rem;
+-  }
+-
+-  .btn {
+-    padding: 8px 8px;
+-  }
+-
+-  .btn h2 {
+-    font-size: 0.6rem;
+-  }
+-}
+-
+-.btnActive h2 {
+-  color: #f1f1f1;
+-}
+-
+-.btnActive:hover {
+-  background-color: rgba(1, 1, 1, 0.4);
+-}
+-
+-.btnOverlay {
+-  position: absolute;
+-  top: 40;
+-  right: 0;
+-  width: 100%;
+-  height: fit-content;
+-  background-color: rgba(1, 1, 1, 0.4);
+-  backdrop-filter: blur(4px);
+-  border-radius: 10px;
+-  transition: opacity 0.3s ease;
+-  display: flex;
+-  align-items: center;
+-  /* justify-content: center; */
+-  padding: 10px 16px;
+-}
+-
+-.btnOverlay a {
+-  color: #f1f1f1;
+-  font-family: "mon", sans-serif;
+-  font-size: 1rem;
+-  /* text-transform: uppercase; */
+-  letter-spacing: -0.015rem;
+-}
+diff --git a/components/screen/Project/ProjectMobile.tsx b/components/screen/Project/ProjectMobile.tsx
+deleted file mode 100644
+index 38fd88c..0000000
+--- a/components/screen/Project/ProjectMobile.tsx
++++ /dev/null
+@@ -1,135 +0,0 @@
+-"use client";
+-
+-import React from "react";
+-import { AnimatePresence, motion } from "framer-motion";
+-import styles from "./mobile.module.css";
+-import ScrambleSimple from "@/utils/ScrambleSimple/ScrambleSimple";
+-import { ScrambleLink } from "@/utils";
+-import Image from "next/image";
+-
+-interface projectProps {
+-  id: number;
+-  title: string;
+-  category: string;
+-  client: string;
+-  year: string;
+-  description: string;
+-  preview: string;
+-  images: string[];
+-  isOpen: boolean;
+-  hasActive: boolean;
+-  onToggle: (id: number) => void;
+-}
+-
+-const ProjectMobile = ({
+-  id,
+-  title,
+-  category,
+-  client,
+-  year,
+-  description,
+-  preview,
+-  images,
+-  isOpen,
+-  hasActive,
+-  onToggle,
+-}: projectProps) => {
+-  const contentTransition = {
+-    duration: 0.8,
+-    ease: [0.65, 0.05, 0, 1] as const,
+-  };
+-
+-  const imageReveal = {
+-    hidden: {
+-      y: 28,
+-      opacity: 0,
+-      clipPath: "polygon(0 0, 100% 0, 100% 8%, 0 0)",
+-    },
+-    visible: (delay = 0) => ({
+-      y: 0,
+-      opacity: 1,
+-      clipPath: "polygon(0 0, 100% 0, 100% 100%, 0 100%)",
+-      transition: {
+-        duration: 0.75,
+-        delay,
+-        ease: [0.65, 0.05, 0, 1] as const,
+-      },
+-    }),
+-  };
+-
+-  const handleToggle = () => {
+-    onToggle(id);
+-  };
+-
+-  return (
+-    <div className={styles.container}>
+-      <div
+-        className={`${styles.gridInfo} ${isOpen ? styles.gridInfoActive : ""} ${
+-          hasActive && !isOpen ? styles.gridInfoDimmed : ""
+-        }`}
+-        onClick={handleToggle}
+-        role="button"
+-        tabIndex={0}
+-        aria-expanded={isOpen}
+-        onKeyDown={(event) => {
+-          if (event.key === "Enter" || event.key === " ") {
+-            event.preventDefault();
+-            handleToggle();
+-          }
+-        }}
+-      >
+-        <ScrambleSimple label={title} />
+-        <ScrambleSimple label={category} />
+-        <ScrambleSimple label={client} />
+-        <ScrambleSimple label={year} />
+-      </div>
+-
+-      <AnimatePresence initial={false}>
+-        {isOpen && (
+-          <motion.div
+-            className={styles.contentData}
+-            initial={{
+-              opacity: 0,
+-              y: 16,
+-              clipPath: "polygon(0 0, 100% 0, 100% 4%, 0 0)",
+-            }}
+-            animate={{
+-              opacity: 1,
+-              y: 0,
+-              clipPath: "polygon(0 0, 100% 0, 100% 100%, 0 100%)",
+-            }}
+-            exit={{
+-              opacity: 0,
+-              y: 16,
+-              clipPath: "polygon(0 0, 100% 0, 100% 4%, 0 0)",
+-            }}
+-            transition={contentTransition}
+-          >
+-            <h1>{description}</h1>
+-
+-            <div className={styles.btn}>
+-              <ScrambleLink label="Live site" href={preview} />
+-            </div>
+-
+-            <div className={styles.imageGallery}>
+-              {images.map((image, index) => (
+-                <motion.div
+-                  className={styles.wrapper}
+-                  variants={imageReveal}
+-                  initial="hidden"
+-                  animate="visible"
+-                  custom={0.12 + index * 0.08}
+-                  key={image}
+-                >
+-                  <Image src={image} alt={title} fill sizes="85vw" />
+-                </motion.div>
+-              ))}
+-            </div>
+-          </motion.div>
+-        )}
+-      </AnimatePresence>
+-    </div>
+-  );
+-};
+-
+-export default ProjectMobile;
+diff --git a/components/screen/Project/mobile.module.css b/components/screen/Project/mobile.module.css
+deleted file mode 100644
+index 6c07335..0000000
+--- a/components/screen/Project/mobile.module.css
++++ /dev/null
+@@ -1,184 +0,0 @@
+-/* Project Section */
+-.projects {
+-  width: 100%;
+-  height: 100%;
+-  display: flex;
+-  flex-direction: column;
+-  padding: 10rem 0;
+-}
+-
+-.gridInfo {
+-  display: grid;
+-  grid-template-columns: repeat(5, 1fr);
+-  transition: 0.5s cubic-bezier(0.65, 0.05, 0, 1);
+-  border-top: 1px solid transparent;
+-  border-bottom: 1px solid transparent;
+-  padding: 0.5rem 0;
+-  cursor: pointer;
+-}
+-
+-@media (max-width: 820px) {
+-  .gridInfo {
+-    grid-template-columns: repeat(4, 1fr);
+-  }
+-}
+-
+-@media (max-width: 600px) {
+-  .gridInfo {
+-    grid-template-columns: repeat(3, 1fr);
+-  }
+-}
+-
+-.gridInfoActive {
+-  border-top: 1px solid #000;
+-  border-bottom: 1px solid #000;
+-}
+-
+-.gridInfo h2 {
+-  color: #000;
+-  font-family: "jet", sans-serif;
+-  text-transform: uppercase;
+-  font-size: 0.8rem;
+-  letter-spacing: -0.05rem;
+-  line-height: 1;
+-  transition: 0.5s all cubic-bezier(0.65, 0.05, 0, 1);
+-  width: fit-content;
+-}
+-
+-.gridInfo h2:nth-child(5) {
+-  width: 100%;
+-  text-align: right;
+-}
+-
+-@media (max-width: 820px) {
+-  .gridInfo h2:nth-child(4) {
+-    width: 100%;
+-    text-align: right;
+-  }
+-}
+-
+-@media (max-width: 600px) {
+-  .gridInfo h2:nth-child(2) {
+-    display: none !important;
+-  }
+-
+-  .gridInfo h2:nth-child(3) {
+-    padding-left: 0.4rem;
+-  }
+-
+-  .gridInfo h2 {
+-    font-size: 0.75rem;
+-  }
+-}
+-
+-.gridInfo:hover h2 {
+-  color: #111;
+-}
+-
+-.gridInfo:hover {
+-  border-top: 1px solid #0000007d;
+-  border-bottom: 1px solid #0000007d;
+-}
+-
+-.gridInfoActive h2 {
+-  color: #000;
+-}
+-
+-.gridInfoDimmed h2 {
+-  color: #8a8a8a;
+-}
+-
+-.gridInfoDimmed:hover h2 {
+-  color: #000;
+-}
+-
+-/*  */
+-.contentData {
+-  display: flex;
+-  flex-direction: column;
+-  align-items: flex-start;
+-  gap: 1rem;
+-  overflow: hidden;
+-}
+-
+-.contentData h1 {
+-  font-family: "saans", sans-serif;
+-  font-size: 1rem;
+-  width: 50%;
+-  padding-top: 1.5rem;
+-}
+-
+-@media (max-width: 820px) {
+-  .contentData h1 {
+-    width: 65%;
+-    font-size: 0.9rem;
+-    line-height: 1.2;
+-    padding-top: 1rem;
+-  }
+-}
+-
+-@media (max-width: 600px) {
+-  .contentData h1 {
+-    width: 100%;
+-    font-size: 0.9rem;
+-    line-height: 1.4;
+-    letter-spacing: 0.02rem;
+-  }
+-}
+-
+-/* Buttons */
+-.btn {
+-  background-color: #000;
+-  display: flex;
+-  align-items: center;
+-  justify-content: center;
+-  gap: 6px;
+-  padding: 8px 10px;
+-  border-radius: 5px;
+-  cursor: pointer;
+-  margin-bottom: 1.5rem;
+-}
+-
+-.btn h2 {
+-  color: #f1f1f1;
+-  font-family: "jet", sans-serif;
+-  font-size: 0.6rem;
+-  text-transform: uppercase;
+-  letter-spacing: -0.045rem;
+-  /* font-weight: 600; */
+-}
+-
+-.imageGallery {
+-  width: 100%;
+-  display: flex;
+-  gap: 0.75rem;
+-  overflow-x: auto;
+-  padding-bottom: 1rem;
+-  overscroll-behavior-x: contain;
+-}
+-
+-.imageGallery .wrapper {
+-  flex: 0 0 min(340px, 85vw);
+-  width: min(340px, 85vw);
+-  height: 214px;
+-  position: relative;
+-  overflow: hidden;
+-  background-color: #111;
+-  border-radius: 8px;
+-}
+-
+-.imageGallery .wrapper img {
+-  width: 100%;
+-  height: 100%;
+-  object-fit: contain;
+-  object-position: center;
+-}
+-
+-@media (max-width: 600px) {
+-  .imageGallery .wrapper {
+-    flex-basis: 85vw;
+-    width: 85vw;
+-    height: auto;
+-    aspect-ratio: 16 / 10;
+-  }
+-}
+-- 
+2.43.0
+

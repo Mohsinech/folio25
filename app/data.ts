@@ -1,62 +1,77 @@
-interface projectInfo {
-  id: number;
+export interface ProjectInfo {
   title: string;
-  category: string;
-  client: string;
-  location: string;
   year: string;
-  description: string;
-  preview: string;
-  images: string[];
+  image: { src: string; alt: string };
 }
 
-export const projectData: projectInfo[] = [
+export const projects: ProjectInfo[] = [
   {
-    id: 3,
-    title: "03 Bentofolio",
-    category: "Design & Developement",
-    client: "Bentofolio",
-    location: "Global",
+    title: "Bentofolio",
     year: "2026",
-    description:
-      "Bentofolio is a next-generation portfolio builder designed for modern creatives. Combining elegant bento-grid layouts with powerful customization, it enables developers, designers, influencers, and founders to create memorable portfolio websites that showcase their work with personality and clarity.",
-    preview: "https://bentofolio.dev/",
-    images: [
-      "/media/bentofolio/hero.jpg",
-      "/media/bentofolio/login.jpg",
-      "/media/bentofolio/pricing.jpg",
-    ],
+    image: {
+      src: "/media/bentofolio/Bentofolio_Hero.webp",
+      alt: "Bentofolio hero screen",
+    },
+  },
+
+  {
+    title: "Afolki Beauty",
+    year: "2025",
+    image: {
+      src: "/media/afolki/hero.jpg",
+      alt: "Afolki Beauty storefront hero",
+    },
   },
   {
-    id: 1,
-    title: "01  AYourluxe",
-    category: "Web developement",
-    client: "Zakaria EM",
-    location: "Morocco",
+    title: "Monch",
     year: "2025",
-    description:
-      "Developed a high-performance landing page for a premium watch brand, bridging the gap between editorial design and operational efficiency. I replaced traditional, high-friction checkout flows with a streamlined WhatsApp-integrated gateway, increasing conversion potential by reducing user input. The site is powered by a custom headless inventory system that syncs a bespoke management dashboard with Google Sheets, enabling real-time stock tracking and automatic 'Sold Out' UI transitions without manual code updates.",
-    preview: "https://www.ayourluxe.com/",
-    images: [
-      "/media/ayourluxe/hero.jpg",
-      "/media/ayourluxe/content.jpg",
-      "/media/ayourluxe/footer.jpg",
-    ],
+    image: {
+      src: "/media/monch/monch_Hero.webp",
+      alt: "Monch storefront hero",
+    },
   },
   {
-    id: 2,
-    title: "02 Afolki Beauty",
-    category: "Branding",
-    client: "Hamid Fysnoop",
-    location: "Morocco",
-    year: "2025",
-    description:
-      "For Afolki Beauty, I pushed the limits of WordPress and WooCommerce to achieve a near-perfect 99 PageSpeed Insight score and 90 SEO rating. While many cosmetic sites suffer from slow load times due to heavy imagery, I architected a lightweight, SEO-optimized storefront that doesn't compromise on the premium aesthetic. This project demonstrates my ability to take a standard e-commerce platform and engineer it for maximum visibility and elite performance.",
-    preview: "www.preview.com",
-    images: [
-      "/media/afolki/hero.jpg",
-      "/media/afolki/content.jpg",
-      "/media/afolki/footer.jpg",
-    ],
+    title: "Lunelle",
+    year: "2026",
+    image: {
+      src: "/media/lunellema/Lunellema_Hero.webp",
+      alt: "Lunelle storefront hero",
+    },
+  },
+  {
+    title: "Milcodeuni",
+    year: "2026",
+    image: {
+      src: "/media/milcodeuni/Milcodeuni_Hero.webp",
+      alt: "Milcodeuni Academy hero",
+    },
+  },
+  {
+    title: "Vocaflow",
+    year: "2026",
+    image: {
+      src: "/media/vocaflow/Vocaflow_Hero.webp",
+      alt: "Vocaflow ai tool hero",
+    },
   },
 ];
+
+export const site = {
+  email: "chedganemouhssine@gmail.com",
+  phone: "+212 713 086047",
+  call: "https://cal.com/muhsench/45minconsultation?duration=45&overlayCalendar=true",
+  socials: [
+    {
+      label: "LinkedIn",
+      tag: "Work",
+      href: "https://www.linkedin.com/in/mohssine-chedgane/",
+    },
+    { label: "GitHub", tag: "Code", href: "https://github.com/Mohsinech" },
+    {
+      label: "Instagram",
+      tag: "Studio",
+      href: "https://www.instagram.com/milcodestudio/",
+    },
+    { label: "X", tag: "Notes", href: "https://x.com/muhsench" },
+  ],
+};

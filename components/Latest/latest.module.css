@@ -1,0 +1,15 @@
+.cover {
+  margin-top: 2rem;
+  padding: clamp(1rem, 3vw, 2.5rem);
+  background: #222;
+}
+
+.shot {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  background: #222;
+}
+.shot img {
+  object-fit: contain;
+}
