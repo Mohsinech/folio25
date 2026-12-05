@@ -60,6 +60,11 @@
   overflow: hidden;
   background-color: #dedede;
 }
+.projectLink {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
 .frame img {
   object-fit: contain;
   object-position: center;

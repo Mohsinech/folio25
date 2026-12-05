@@ -4,6 +4,7 @@ import Image from "next/image";
 import { useEffect, useRef } from "react";
 import type { ProjectInfo } from "@/app/data";
 import styles from "./home.module.css";
+import Link from "next/link";
 
 /**
  * Endless horizontal strip of project images. Drag, scroll or use the arrow
@@ -127,14 +128,33 @@ export default function HomeGallery({ projects }: { projects: ProjectInfo[] }) {
                 <span>{project.year}</span>
               </span>
               <span className={styles.frame}>
-                <Image
-                  src={project.image.src}
-                  alt={copy === 1 ? project.image.alt : ""}
-                  fill
-                  sizes="(max-width: 600px) 86vw, 680px"
-                  quality={100}
-                  priority={copy === 1 && i < 4}
-                />
+                {project.url ? (
+                  <Link
+                    href={project.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={styles.projectLink}
+                    tabIndex={copy === 1 ? undefined : -1}
+                  >
+                    <Image
+                      src={project.image.src}
+                      alt={copy === 1 ? project.image.alt : ""}
+                      fill
+                      sizes="(max-width: 600px) 86vw, 680px"
+                      quality={100}
+                      priority={copy === 1 && i < 4}
+                    />
+                  </Link>
+                ) : (
+                  <Image
+                    src={project.image.src}
+                    alt={copy === 1 ? project.image.alt : ""}
+                    fill
+                    sizes="(max-width: 600px) 86vw, 680px"
+                    quality={100}
+                    priority={copy === 1 && i < 4}
+                  />
+                )}
               </span>
             </article>
           )),

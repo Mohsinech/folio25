@@ -64,11 +64,6 @@ const Header = () => {
     };
   }, [drop]);
 
-  const openLatest = () => {
-    setDrop(null);
-    contact.openLatest();
-  };
-
   const openContact = () => {
     setDrop(null);
     contact.open("project");
@@ -101,15 +96,6 @@ const Header = () => {
         </p>
 
         <nav className={styles.nav} aria-label="Main">
-          <button
-            type="button"
-            className={`${styles.btn} ${styles.hideSm}`}
-            onClick={openLatest}
-            aria-haspopup="dialog"
-          >
-            <ScrambleSimple label="Latest project" />
-          </button>
-
           <div className={`${styles.drop} ${styles.hideSm}`}>
             <button
               type="button"
@@ -160,11 +146,6 @@ const Header = () => {
             <AnimatePresence>
               {drop === "menu" && (
                 <motion.ul id="header-menu" className={styles.dropList} {...dropMotion}>
-                  <li>
-                    <button type="button" onClick={openLatest}>
-                      Latest project
-                    </button>
-                  </li>
                   <li>
                     <a href="/">
                       All work
